@@ -7,6 +7,7 @@ import flow from './en-US/flow'
 import drilldown from './en-US/drilldown'
 import tour from './en-US/tour'
 import contact from './en-US/contact'
+import insight from './en-US/insight'
 
 export default {
   'copy': 'Copy',
@@ -233,4 +234,5 @@ export default {
   ...drilldown,
   ...tour,
   ...contact,
+  ...insight,
 }

@@ -7,6 +7,7 @@ import flow from './zh-CN/flow'
 import drilldown from './zh-CN/drilldown'
 import tour from './zh-CN/tour'
 import contact from './zh-CN/contact'
+import insight from './zh-CN/insight'
 
 export default {
   'copy': '复制',
@@ -232,4 +233,5 @@ export default {
   ...drilldown,
   ...tour,
   ...contact,
+  ...insight,
 }

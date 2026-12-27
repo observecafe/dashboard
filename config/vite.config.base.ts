@@ -108,12 +108,28 @@ export default defineConfig({
         target: 'http://127.0.0.1:4000',
         changeOrigin: true,
       },
+      '/metrics': {
+        target: 'http://127.0.0.1:4000',
+        changeOrigin: true,
+      },
+      '/config': {
+        target: 'http://127.0.0.1:4000',
+        changeOrigin: true,
+      },
     },
   },
   preview: {
     port: 5178,
     proxy: {
       '/v1': {
+        target: apiProxyTarget,
+        changeOrigin: true,
+      },
+      '/metrics': {
+        target: apiProxyTarget,
+        changeOrigin: true,
+      },
+      '/config': {
         target: apiProxyTarget,
         changeOrigin: true,
       },

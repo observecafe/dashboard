@@ -20,6 +20,7 @@ export default {
   'menu.dashboard.traces': 'Traces Query',
   'menu.dashboard.drilldown': 'Signals Explore',
   'menu.dashboard.perses': 'Visualization',
+  'menu.dashboard.insight': 'Insight',
   'menu.news': 'Latest News',
   'menu.feedback': 'Contact Us',
   'menu.support': 'Support',

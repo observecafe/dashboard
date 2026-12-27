@@ -20,6 +20,7 @@ export default {
   'menu.dashboard.traces': 'Traces 查询',
   'menu.dashboard.drilldown': '信号探索',
   'menu.dashboard.perses': '可视化',
+  'menu.dashboard.insight': '透视',
   'menu.news': '最新资讯',
   'menu.feedback': '联系我们',
   'menu.support': '支持',

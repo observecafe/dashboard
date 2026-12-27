@@ -7,6 +7,7 @@ import flow from './ja-JP/flow'
 import drilldown from './ja-JP/drilldown'
 import tour from './ja-JP/tour'
 import contact from './ja-JP/contact'
+import insight from './ja-JP/insight'
 
 export default {
   'copy': 'コピー',
@@ -234,4 +235,5 @@ export default {
   ...drilldown,
   ...tour,
   ...contact,
+  ...insight,
 }
