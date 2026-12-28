@@ -97,17 +97,8 @@
       >
         <div class="card-head">
           <span class="card-title">{{ $t('insight.storage.localWriteCache') }}</span>
-          <span
-            class="card-metric tabular"
-            :style="{ color: data.writeCachePct !== null ? WATERMARK_STYLES[data.writeCacheLevel].text : '#702fed' }"
-          >
-            {{
-              data.writeCachePct !== null
-                ? `${data.writeCachePct.toFixed(0)}%`
-                : data.writeCacheBytes && data.writeCacheBytes > 0
-                ? $t('insight.lbl.absolute')
-                : '—'
-            }}
+          <span class="card-metric tabular" :style="{ color: writeCacheBadgeColor }">
+            {{ writeCacheBadgeText }}
           </span>
         </div>
         <div class="cyl-row cyl-row--center">
@@ -119,17 +110,23 @@
             :height="60"
           />
           <div class="cyl-info tabular">
-            <div class="cyl-title">
-              {{
-                data.writeCacheLimitBytes
-                  ? `${formatBytes(data.writeCacheBytes)} / ${formatBytes(data.writeCacheLimitBytes)}`
-                  : formatBytes(data.writeCacheBytes)
-              }}
-            </div>
-            <div class="cyl-sub">{{ $t('insight.storage.diskWatermark') }}</div>
-            <div class="cyl-status" :style="{ color: WATERMARK_STYLES[data.writeCacheLevel].text }">
-              {{ $t(`insight.watermark.${data.writeCacheLevel}`) }}
-            </div>
+            <template v-if="isLocalFsDisabled">
+              <div class="cyl-title cyl-title--muted">{{ $t('insight.storage.localFsDisabled') }}</div>
+              <div class="cyl-sub">{{ $t('insight.storage.objectStoreOnly') }}</div>
+            </template>
+            <template v-else>
+              <div class="cyl-title">
+                {{
+                  data.writeCacheLimitBytes
+                    ? `${formatBytes(data.writeCacheBytes)} / ${formatBytes(data.writeCacheLimitBytes)}`
+                    : formatBytes(data.writeCacheBytes)
+                }}
+              </div>
+              <div class="cyl-sub">{{ $t('insight.storage.diskWatermark') }}</div>
+              <div class="cyl-status" :style="{ color: WATERMARK_STYLES[data.writeCacheLevel].text }">
+                {{ $t(`insight.watermark.${data.writeCacheLevel}`) }}
+              </div>
+            </template>
           </div>
         </div>
       </SubModuleCard>
@@ -139,6 +136,7 @@
 
 <script setup lang="ts">
   import { computed } from 'vue'
+  import { useI18n } from 'vue-i18n'
   import type { StorageData } from '../../types'
   import { formatBytes, formatCompactNumber, WATERMARK_STYLES } from '../../spec/watermarks'
   import SubModuleCard from '../module/SubModuleCard.vue'
@@ -153,7 +151,38 @@
     (e: 'select', moduleId: string): void
   }>()
 
+  const { t } = useI18n()
+
   const isObjectStore = computed(() => ['s3', 'oss', 'gcs', 'azblob'].includes(props.data.scheme))
+  const isLocalFsDisabled = computed(
+    () =>
+      !isObjectStore.value &&
+      props.data.scheme === 'fs' &&
+      (props.data.writeCacheBytes === null || props.data.writeCacheBytes <= 0)
+  )
+
+  const writeCacheBadgeText = computed(() => {
+    if (props.data.writeCachePct !== null) {
+      return `${props.data.writeCachePct.toFixed(0)}%`
+    }
+    if (props.data.writeCacheBytes && props.data.writeCacheBytes > 0) {
+      return t('insight.lbl.absolute')
+    }
+    if (isLocalFsDisabled.value) {
+      return t('insight.storage.writeCacheOff')
+    }
+    return '—'
+  })
+
+  const writeCacheBadgeColor = computed(() => {
+    if (props.data.writeCachePct !== null) {
+      return WATERMARK_STYLES[props.data.writeCacheLevel].text
+    }
+    if (isLocalFsDisabled.value) {
+      return '#8b7ba8'
+    }
+    return '#702fed'
+  })
 </script>
 
 <style scoped lang="less">
@@ -231,6 +260,13 @@
     font-weight: 700;
     color: var(--gpt-main-dark, #473460);
     white-space: nowrap;
+
+    &--muted {
+      font-weight: 600;
+      color: var(--gpt-text-secondary, #8b7ba8);
+      white-space: normal;
+      line-height: 1.3;
+    }
   }
 
   .cyl-primary {
