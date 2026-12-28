@@ -131,6 +131,8 @@ export default {
   'insight.lbl.authFail': '认证失败',
   'insight.lbl.pending': '待刷',
   'insight.lbl.dropped': '丢弃',
+  'insight.lbl.directMode': '直写',
+  'insight.lbl.prwIn': 'PRW 写入',
   'insight.lbl.cache': '缓存',
   'insight.lbl.logsIn': '日志入库',
   'insight.lbl.bulk': 'Bulk 吞吐',

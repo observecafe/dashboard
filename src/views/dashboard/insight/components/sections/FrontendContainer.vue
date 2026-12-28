@@ -114,23 +114,37 @@
                 <span
                   class="card-metric tabular"
                   :style="{
-                    color: (data.f3.droppedRowsRate ?? 0) > 0 ? WATERMARK_STYLES[5].text : WATERMARK_STYLES[2].text,
+                    color:
+                      (data.f3.droppedRowsRate ?? 0) > 0
+                        ? WATERMARK_STYLES[5].text
+                        : WATERMARK_STYLES[data.f3.level].text,
                   }"
                 >
-                  {{ $t('insight.lbl.dropped') }} {{ formatRate(data.f3.droppedRowsRate, '') }}
+                  <template v-if="data.f3.pendingRows === null && (data.f3.samplesRate ?? 0) > 0">
+                    {{ $t('insight.lbl.directMode') }}
+                  </template>
+                  <template v-else>
+                    {{ $t('insight.lbl.dropped') }} {{ formatRate(data.f3.droppedRowsRate, '') }}
+                  </template>
                 </span>
               </div>
               <div class="kv-row tabular">
-                <span class="kv-k"
-                  >{{ $t('insight.lbl.pending') }}
-                  <strong class="kv-v">{{ formatCompactNumber(data.f3.pendingRows) }}</strong></span
-                >
-                <span class="kv-k"
-                  >P99
-                  <strong :style="{ color: WATERMARK_STYLES[data.f3.level].text }">{{
-                    formatDurationMs(data.f3.flushP99Ms)
-                  }}</strong></span
-                >
+                <template v-if="data.f3.pendingRows === null && (data.f3.samplesRate ?? 0) > 0">
+                  <span class="kv-k">{{ $t('insight.lbl.prwIn') }}</span>
+                  <strong class="kv-v">{{ formatRate(data.f3.samplesRate, ' samples/s') }}</strong>
+                </template>
+                <template v-else>
+                  <span class="kv-k"
+                    >{{ $t('insight.lbl.pending') }}
+                    <strong class="kv-v">{{ formatCompactNumber(data.f3.pendingRows) }}</strong></span
+                  >
+                  <span class="kv-k"
+                    >P99
+                    <strong :style="{ color: WATERMARK_STYLES[data.f3.level].text }">{{
+                      formatDurationMs(data.f3.flushP99Ms)
+                    }}</strong></span
+                  >
+                </template>
               </div>
             </SubModuleCard>
 
@@ -206,7 +220,7 @@
                 avg {{ formatDurationMs(data.f6.totalAvgMs) }}
               </span>
             </div>
-            <StageWaterfall :segments="data.f6.stages" :fallback-labels="['parse', 'opt', 'plan', 'exec', 'poll']" />
+            <StageWaterfall :segments="data.f6.stages" :fallback-labels="['parse', 'opt', 'plan', 'exec']" />
             <div class="kv-row kv-row--divider tabular" style="margin-top: 6px">
               <span class="kv-k">
                 {{ $t('insight.lbl.queryMem') }}
@@ -319,11 +333,13 @@
   const reqMemLevel = computed(() => getLevelHigherWorse(props.data.f2.reqMemPct))
 
   function formatProtoVal(qps: number | null, conns?: number | null): string {
-    const rate = formatRate(qps)
-    if (conns !== undefined && conns !== null) {
-      return `${rate} · ${conns}`
+    if (qps !== null && qps > 0) {
+      return formatRate(qps)
     }
-    return rate
+    if (conns !== undefined && conns !== null && conns > 0) {
+      return `${conns} conn`
+    }
+    return formatRate(qps)
   }
 </script>
 
@@ -344,7 +360,7 @@
     gap: 8px;
 
     &--entry {
-      grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1.32fr) minmax(0, 0.92fr);
     }
 
     &--write {
@@ -368,12 +384,13 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 3px 6px;
+    padding: 2px 5px;
     border-radius: 4px;
     background: #fafafa;
     border: 1px solid rgba(71, 52, 96, 0.09);
-    font-size: 11px;
-    gap: 4px;
+    font-size: 10.5px;
+    gap: 2px;
+    min-width: 0;
   }
 
   .proto-pill__name {

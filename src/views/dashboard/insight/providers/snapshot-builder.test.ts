@@ -238,4 +238,94 @@ describe('buildInsightSnapshot (Standalone mode)', () => {
     expect(snap.details.D8.some((r) => r.label === 'Compaction Duration P99')).toBe(true)
     expect(snap.details.D16.some((r) => r.label.includes('Scheduler [query]'))).toBe(true)
   })
+
+  it('tracks HTTP 4xx user errors without false L5 criticals, avoids F4 low-volume cache criticals, excludes nested F6 stages, and keeps storage/region totals consistent', () => {
+    const t = createEmptyTelemetry()
+    t.httpQps = 20
+    t.http4xxRate = 3 // client SQL errors -> L3 Elevated, NOT L5 Critical
+    t.http5xxRate = 0
+    t.serversErrorRate = 0
+    t.prwSamplesRate = 400
+    t.hasPrwMetrics = true
+    t.logsHttpRate = 120
+    t.pipelineCacheHitPct = 66.7
+    t.pipelineCacheLookupRate = 1.0 // low-volume < 2/s -> informational, must NOT alert L5
+    t.queryStageAvgMs = {
+      analyze_logicalplan: 0.4,
+      create_physicalplan: 1.2,
+      execute_plan: 25.0,
+      merge_scan_poll: 4.0, // nested inside execute_plan, must NOT double-count
+    }
+    t.mitoRegionCount = 39 // includes internal metric metadata regions
+    t.rowsInRowGroupByType = {
+      before_filtering: 1000,
+      inverted_index_filtered: 250,
+      bloom_filter_index_filtered: 50,
+    }
+    t.cacheBytesByType = { file: 900 * 1024 * 1024 }
+    t.cacheCapacityByType = { file: 1000 * 1024 * 1024 } // 90% -> card-storage-wcache alert
+
+    const info = makeBaseInfo({
+      totalRegions: 23,
+      leaderRegions: 23,
+      totalDiskBytes: 10 * 1024 ** 2, // includes memtable/WAL estimate
+      sstBytes: 1 * 1024 ** 2,
+      indexBytes: 0,
+      manifestBytes: 256 * 1024,
+      memtableBytes: 20 * 1024 ** 2,
+    })
+
+    const snap = buildInsightSnapshot({
+      telemetry: t,
+      info,
+      limits: { writeBufferMB: null, queryMemoryMB: null, scanMemoryMB: null, writeCacheGB: null },
+      activeSource: 'metrics',
+      sampleCount: 4,
+      isSamplingRates: false,
+    })
+
+    // HTTP 4xx surfaces in userErrorRate as L3 (Elevated), not L5 Critical
+    expect(snap.ingress.userErrorRate).toBeCloseTo(3, 1)
+    expect(snap.ingress.errorLevel).toBe(3)
+    expect(snap.frontend.f1.level).toBe(3)
+
+    // Verify Ingress Query P99 >= 600ms pushes a Critical alert targeting card-ingress-read
+    const slowT = createEmptyTelemetry()
+    slowT.httpQps = 10
+    slowT.httpP99Ms = 810
+    const slowSnap = buildInsightSnapshot({
+      telemetry: slowT,
+      info,
+      limits: { writeBufferMB: null, queryMemoryMB: null, scanMemoryMB: null, writeCacheGB: null },
+      activeSource: 'metrics',
+      sampleCount: 4,
+      isSamplingRates: false,
+    })
+    expect(slowSnap.ingress.level).toBe(5)
+    expect(slowSnap.alerts.some((a) => a.cardId === 'card-ingress-read' && a.level === 5)).toBe(true)
+
+    // Direct PRW mode lights up F3 as Healthy with samplesRate
+    expect(snap.frontend.f3.level).toBe(2)
+    expect(snap.frontend.f3.samplesRate).toBe(400)
+
+    // Low-volume F4 pipeline cache miss does NOT escalate to L5 Critical
+    expect(snap.frontend.f4.level).toBeLessThan(3)
+
+    // F6 totalAvgMs excludes nested merge_scan_poll (0.4 + 1.2 + 25.0 = 26.6ms)
+    expect(snap.frontend.f6.totalAvgMs).toBeCloseTo(26.6, 1)
+    expect(snap.details.F6.some((r) => r.label.includes('merge_scan_poll'))).toBe(true)
+
+    // Control plane regions aligns with region_statistics (23), while D2 shows internal Mito count (39)
+    expect(snap.control.regions).toBe(23)
+    expect(snap.datanode.d2.mitoRegions).toBe(39)
+
+    // D9/D10 compute row-level index filtering from *_index_filtered labels
+    expect(snap.details.D9.some((r) => r.label.includes('Row-Group Rows') && r.value.includes('30.0%'))).toBe(true)
+    expect(snap.datanode.d10.pruneContrib.inverted).toBeCloseTo(83.3, 0)
+    expect(snap.datanode.d10.pruneContrib.bloom).toBeCloseTo(16.7, 0)
+
+    // Storage total uses persisted files (1.25 MB) so SST share is 80%, not 10%
+    expect(snap.storage.sstSharePct).toBeCloseTo(80, 1)
+    expect(snap.alerts.some((a) => a.cardId === 'card-storage-wcache')).toBe(true)
+  })
 })

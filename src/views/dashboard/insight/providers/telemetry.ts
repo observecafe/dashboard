@@ -41,6 +41,7 @@ export interface TelemetryMetrics {
   promqlQps: number | null
   grpcQueryQps: number | null
   serversErrorRate: number | null
+  http4xxRate: number | null
   http5xxRate: number | null
 
   // F2 Admission
@@ -61,6 +62,7 @@ export interface TelemetryMetrics {
 
   // F4 Pipeline & F8 Frontend Cache
   pipelineCacheHitPct: number | null
+  pipelineCacheLookupRate: number | null
   otlpAuxCacheHitPct: number | null
   metaCacheHitPct: number | null
   catalogKvRemoteP99Ms: number | null
@@ -242,6 +244,7 @@ export function createEmptyTelemetry(): TelemetryMetrics {
     promqlQps: null,
     grpcQueryQps: null,
     serversErrorRate: null,
+    http4xxRate: null,
     http5xxRate: null,
     reqMemInUseBytes: null,
     reqMemLimitBytes: null,
@@ -256,6 +259,7 @@ export function createEmptyTelemetry(): TelemetryMetrics {
     prwFlushFailuresRate: null,
     hasPrwMetrics: false,
     pipelineCacheHitPct: null,
+    pipelineCacheLookupRate: null,
     otlpAuxCacheHitPct: null,
     metaCacheHitPct: null,
     catalogKvRemoteP99Ms: null,

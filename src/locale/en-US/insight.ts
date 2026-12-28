@@ -131,6 +131,8 @@ export default {
   'insight.lbl.authFail': 'Auth Fail',
   'insight.lbl.pending': 'Pending',
   'insight.lbl.dropped': 'Drop',
+  'insight.lbl.directMode': 'Direct',
+  'insight.lbl.prwIn': 'PRW In',
   'insight.lbl.cache': 'Cache',
   'insight.lbl.logsIn': 'Logs In',
   'insight.lbl.bulk': 'Bulk',

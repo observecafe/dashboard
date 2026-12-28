@@ -131,6 +131,8 @@ export default {
   'insight.lbl.authFail': '認証失敗',
   'insight.lbl.pending': '待機',
   'insight.lbl.dropped': '欠損',
+  'insight.lbl.directMode': '直接書込',
+  'insight.lbl.prwIn': 'PRW 書込',
   'insight.lbl.cache': 'キャッシュ',
   'insight.lbl.logsIn': 'ログ書込',
   'insight.lbl.bulk': 'Bulk 帯域',

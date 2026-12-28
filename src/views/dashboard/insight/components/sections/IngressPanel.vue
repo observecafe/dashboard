@@ -43,6 +43,8 @@
       <SubModuleCard
         card-id="card-ingress-read"
         class="ingress-card ingress-card--read"
+        :level="p99Level >= 3 ? p99Level : 0"
+        :flashing="flashingCardId === 'card-ingress-read'"
         @select="$emit('select', 'ingress')"
       >
         <div>

@@ -152,6 +152,7 @@ export interface FrontendData {
     level: WatermarkLevel
   }
   f3: {
+    samplesRate?: number | null
     pendingRows: number | null
     pendingBatches: number | null
     pendingWorkers: number | null

@@ -407,6 +407,75 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
     expect(expired.hasDelta).toBe(false)
     expect(expired.extractTelemetry().ingestRowsRate).toBeNull()
   })
+
+  it('extracts HTTP 4xx separately, avoids pipeline_original double-miss, filters flush total P99, and excludes nested F6 stages in trend', async () => {
+    const baseMs = 1_700_000_000_000
+    const provider = new DirectMetricsProvider()
+    provider.attachHost('http://localhost:4000')
+
+    vi.spyOn(axios, 'get')
+      .mockResolvedValueOnce(
+        [
+          'greptime_servers_http_requests_elapsed_count{code="200",path="/v1/sql"} 100',
+          'greptime_servers_http_requests_elapsed_count{code="400",path="/v1/sql"} 10',
+          'greptime_servers_http_requests_elapsed_count{code="500",path="/v1/sql"} 0',
+          'greptime_frontend_cache_hit{type="pipeline"} 10',
+          'greptime_frontend_cache_miss{type="pipeline"} 2',
+          'greptime_frontend_cache_hit{type="pipeline_original"} 0',
+          'greptime_frontend_cache_miss{type="pipeline_original"} 2',
+          'greptime_mito_flush_elapsed_bucket{type="compact_memtable",le="0.001"} 10',
+          'greptime_mito_flush_elapsed_bucket{type="compact_memtable",le="+Inf"} 10',
+          'greptime_mito_flush_elapsed_bucket{type="total",le="0.001"} 0',
+          'greptime_mito_flush_elapsed_bucket{type="total",le="0.05"} 10',
+          'greptime_mito_flush_elapsed_bucket{type="total",le="+Inf"} 10',
+          'greptime_query_stage_elapsed_sum{stage="execute_plan"} 0.1',
+          'greptime_query_stage_elapsed_count{stage="execute_plan"} 10',
+          'greptime_query_stage_elapsed_sum{stage="merge_scan_poll"} 0.05',
+          'greptime_query_stage_elapsed_count{stage="merge_scan_poll"} 10',
+          'greptime_query_stage_elapsed_sum{stage="build_physicalplan"} 0.02',
+          'greptime_query_stage_elapsed_count{stage="build_physicalplan"} 10',
+        ].join('\n') as any
+      )
+      .mockResolvedValueOnce(
+        [
+          'greptime_servers_http_requests_elapsed_count{code="200",path="/v1/sql"} 200',
+          'greptime_servers_http_requests_elapsed_count{code="400",path="/v1/sql"} 40',
+          'greptime_servers_http_requests_elapsed_count{code="500",path="/v1/sql"} 0',
+          'greptime_frontend_cache_hit{type="pipeline"} 18',
+          'greptime_frontend_cache_miss{type="pipeline"} 4',
+          'greptime_frontend_cache_hit{type="pipeline_original"} 0',
+          'greptime_frontend_cache_miss{type="pipeline_original"} 4',
+          'greptime_mito_flush_elapsed_bucket{type="compact_memtable",le="0.001"} 20',
+          'greptime_mito_flush_elapsed_bucket{type="compact_memtable",le="+Inf"} 20',
+          'greptime_mito_flush_elapsed_bucket{type="total",le="0.001"} 0',
+          'greptime_mito_flush_elapsed_bucket{type="total",le="0.05"} 20',
+          'greptime_mito_flush_elapsed_bucket{type="total",le="+Inf"} 20',
+          'greptime_query_stage_elapsed_sum{stage="execute_plan"} 0.3',
+          'greptime_query_stage_elapsed_count{stage="execute_plan"} 20',
+          'greptime_query_stage_elapsed_sum{stage="merge_scan_poll"} 0.15',
+          'greptime_query_stage_elapsed_count{stage="merge_scan_poll"} 20',
+          'greptime_query_stage_elapsed_sum{stage="build_physicalplan"} 0.06',
+          'greptime_query_stage_elapsed_count{stage="build_physicalplan"} 20',
+        ].join('\n') as any
+      )
+
+    const nowSpy = vi.spyOn(Date, 'now')
+    nowSpy.mockReturnValue(baseMs)
+    await provider.sample()
+    nowSpy.mockReturnValue(baseMs + 10_000)
+    await provider.sample()
+
+    const t = provider.extractTelemetry()
+    expect(t.http4xxRate).toBeCloseTo(3, 1) // (40-10)/10s
+    expect(t.http5xxRate).toBe(0)
+    // True pipeline hit rate: 8 / (8 + 2) = 80%, NOT 8 / (8 + 2 + 2) = 66.7%
+    expect(t.pipelineCacheHitPct).toBeCloseTo(80, 1)
+    expect(t.pipelineCacheLookupRate).toBeCloseTo(1, 1)
+    // Flush P99 uses type="total" bucket (0.001..0.05 -> ~49.5ms), not diluted by compact_memtable
+    expect(t.flushP99Ms).toBeGreaterThan(40)
+    // F6 trend uses execute_plan (20ms) and ignores nested merge_scan_poll & build_physicalplan
+    expect(provider.getModuleTrend('F6').map((p) => p.value)).toEqual([20])
+  })
 })
 
 describe('SQL error classification', () => {

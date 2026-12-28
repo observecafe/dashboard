@@ -185,13 +185,19 @@ export class DirectMetricsProvider {
       return this.buffer.getCounterRate(tm.candidates)
     }
     if (tm.kind === 'histogram_stage_sum_ms') {
+      const nestedOrNonQueryStages = new Set(['build_physicalplan', 'merge_scan_poll', 'Insert Into'])
       for (let i = 0; i < tm.candidates.length; i += 1) {
         const name = tm.candidates[i]
         if (this.buffer.hasAnyMetric([`${name}_sum`, `${name}_count`])) {
           const byStage = this.buffer.getHistogramAvgByLabel(name, 'stage')
-          const vals = Object.values(byStage)
-          if (vals.length > 0) {
-            return vals.reduce((acc, sec) => acc + sec * 1000, 0)
+          if (byStage.total !== undefined && Number.isFinite(byStage.total)) {
+            return byStage.total * 1000
+          }
+          const entries = Object.entries(byStage).filter(
+            ([stage, sec]) => !nestedOrNonQueryStages.has(stage) && Number.isFinite(sec)
+          )
+          if (entries.length > 0) {
+            return entries.reduce((acc, [, sec]) => acc + sec * 1000, 0)
           }
           if (this.buffer.length >= 2) return 0
         }
@@ -324,6 +330,10 @@ export class DirectMetricsProvider {
     const nonHealthPath = { path: /^(?!\/(health|metrics|config)$).*$/ }
     t.httpQps = b.getCounterRate('greptime_servers_http_requests_elapsed_count', nonHealthPath)
     t.httpP99Ms = secToMs(b.getHistogramQuantile('greptime_servers_http_requests_elapsed', 0.99, nonHealthPath))
+    t.http4xxRate = b.getCounterRate('greptime_servers_http_requests_elapsed_count', {
+      path: /^(?!\/(health|metrics|config)$).*$/,
+      code: /^4\d\d$/,
+    })
     t.http5xxRate = b.getCounterRate('greptime_servers_http_requests_elapsed_count', {
       path: /^(?!\/(health|metrics|config)$).*$/,
       code: /^5\d\d$/,
@@ -386,10 +396,12 @@ export class DirectMetricsProvider {
     // F4 Pipeline & F8 Frontend Caches
     const feHits = b.getCounterRateByLabel('greptime_frontend_cache_hit', 'type')
     const feMiss = b.getCounterRateByLabel('greptime_frontend_cache_miss', 'type')
-    const pipeHit = (feHits.pipeline ?? 0) + (feHits.pipeline_original ?? 0)
-    const pipeMiss = (feMiss.pipeline ?? 0) + (feMiss.pipeline_original ?? 0)
+    const hasCompiledPipeline = (feHits.pipeline ?? 0) + (feMiss.pipeline ?? 0) > 0
+    const pipeHit = hasCompiledPipeline ? feHits.pipeline ?? 0 : feHits.pipeline_original ?? 0
+    const pipeMiss = hasCompiledPipeline ? feMiss.pipeline ?? 0 : feMiss.pipeline_original ?? 0
     if (pipeHit + pipeMiss > 0) {
       t.pipelineCacheHitPct = (pipeHit / (pipeHit + pipeMiss)) * 100
+      t.pipelineCacheLookupRate = pipeHit + pipeMiss
     }
     const otlpHit = feHits.otlp_trace_aux ?? 0
     const otlpMiss = feMiss.otlp_trace_aux ?? 0
@@ -508,7 +520,10 @@ export class DirectMetricsProvider {
     t.flushInflight = b.getGaugeSum('greptime_mito_inflight_flush_count')
     t.flushBytesRate = b.getCounterRate('greptime_mito_flush_bytes_total')
     t.flushFilesRate = b.getCounterRate('greptime_mito_flush_file_total')
-    t.flushP99Ms = secToMs(b.getHistogramQuantile('greptime_mito_flush_elapsed', 0.99))
+    t.flushP99Ms = secToMs(
+      b.getHistogramQuantile('greptime_mito_flush_elapsed', 0.99, { type: 'total' }) ??
+        b.getHistogramQuantile('greptime_mito_flush_elapsed', 0.99)
+    )
     t.flushFailureRate = b.getCounterRate('greptime_mito_flush_failure_total')
     t.flushRequestsByReason = b.getCounterRateByLabel('greptime_mito_flush_requests_total', 'reason')
 

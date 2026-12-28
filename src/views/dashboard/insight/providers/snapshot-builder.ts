@@ -95,7 +95,6 @@ const QUERY_STAGE_ORDER = [
   { key: 'create_physicalplan', label: 'plan', color: '#9d6eff' },
   { key: 'optimize_physicalplan', label: 'opt_phy', color: '#b492ff' },
   { key: 'execute_plan', label: 'exec', color: '#00bbb2' },
-  { key: 'merge_scan_poll', label: 'poll', color: '#20c37b' },
 ]
 
 const WRITE_STAGE_ORDER = [
@@ -157,11 +156,12 @@ function computeProtocolLevel(
 function computeF3Level(
   droppedRate: number | null,
   failuresRate: number | null,
-  pendingRows: number | null
+  pendingRows: number | null,
+  samplesRate: number | null = null
 ): WatermarkLevel {
   if ((droppedRate && droppedRate > 0) || (failuresRate && failuresRate > 0)) return 5
   if (pendingRows && pendingRows > 100_000) return 3
-  return levelByActivity(pendingRows !== null && pendingRows > 0, 2)
+  return levelByActivity((pendingRows !== null && pendingRows > 0) || Boolean(samplesRate && samplesRate > 0), 2)
 }
 
 function computeF7Level(
@@ -318,11 +318,22 @@ export function buildInsightSnapshot(params: {
 
   const totalReadQps = sumDefined(t.mysqlQps, t.pgQps, t.httpSqlQps, t.promqlQps, t.grpcQueryQps)
   const queryP99Ms = t.httpP99Ms ?? t.mysqlP99Ms ?? t.pgP99Ms ?? t.grpcP99Ms
-  const userErrorRate = zeroIfLive(sumDefined(t.serversErrorRate, t.http5xxRate))
-  const errorLevel = getErrorLevel(userErrorRate, 1)
+  const serverErrorRate = sumDefined(t.serversErrorRate, t.http5xxRate)
+  const userErrorRate = zeroIfLive(sumDefined(serverErrorRate, t.http4xxRate))
+  let http4xxLevel: WatermarkLevel = 0
+  if (t.http4xxRate && t.http4xxRate >= 5) {
+    http4xxLevel = 4
+  } else if (t.http4xxRate && t.http4xxRate > 0) {
+    http4xxLevel = 3
+  }
+  const errorLevel =
+    userErrorRate === 0 ? (2 as WatermarkLevel) : maxLevel(getErrorLevel(serverErrorRate, 1), http4xxLevel)
   const p99Lvl = getLatencyLevel(queryP99Ms, { normal: 20, warn: 120, high: 300, critical: 600 })
 
   const ingressLevel = maxLevel(errorLevel, p99Lvl)
+  if (p99Lvl >= 3) {
+    pushAlert(p99Lvl, 'card-ingress-read', 'ingress', `Query P99 ${formatDurationMs(queryP99Ms)}`)
+  }
   details.ingress = [
     { label: 'Total Write Rate', value: formatRate(totalWriteRows, ' rows/s') },
     { label: 'Prometheus Remote Write', value: formatRate(t.prwSamplesRate, ' samples/s') },
@@ -332,16 +343,32 @@ export function buildInsightSnapshot(params: {
     { label: 'Total Query Rate', value: formatRate(totalReadQps, ' req/s') },
     { label: 'Query P99 Latency', value: formatDurationMs(queryP99Ms), level: p99Lvl },
     { label: 'User Error Rate', value: formatRate(userErrorRate, '/s'), level: errorLevel },
+    ...(t.http4xxRate !== null || t.http5xxRate !== null
+      ? [
+          {
+            label: 'HTTP Errors (4xx / 5xx)',
+            value: `${formatRate(t.http4xxRate ?? 0)} / ${formatRate(t.http5xxRate ?? 0)}`,
+            level: maxLevel(http4xxLevel, getErrorLevel(t.http5xxRate, 1)),
+          },
+        ]
+      : []),
   ]
 
   // F1 Protocols
+  let httpProtoLevel: WatermarkLevel = levelByActivity(Boolean(t.httpQps && t.httpQps > 0))
+  if (t.http5xxRate && t.http5xxRate > 0) {
+    httpProtoLevel = getErrorLevel(t.http5xxRate, 1)
+  } else if (http4xxLevel > 0) {
+    httpProtoLevel = http4xxLevel
+  }
+
   const protocols: ProtocolPillData[] = [
     {
       key: 'http',
       name: 'HTTP',
       qps: t.httpQps,
       p99Ms: t.httpP99Ms,
-      level: computeProtocolLevel(t.http5xxRate, t.httpQps),
+      level: httpProtoLevel,
     },
     {
       key: 'grpc',
@@ -385,11 +412,22 @@ export function buildInsightSnapshot(params: {
   if (f1Level >= 3) pushAlert(f1Level, 'card-F1', 'F1', `F1 Protocol err ${formatRate(userErrorRate)}`)
   details.F1 = [
     { label: 'HTTP QPS / P99', value: `${formatRate(t.httpQps)} · ${formatDurationMs(t.httpP99Ms)}` },
+    ...(t.http4xxRate !== null || t.http5xxRate !== null
+      ? [
+          {
+            label: 'HTTP Errors (4xx / 5xx)',
+            value: `${formatRate(t.http4xxRate ?? 0)} / ${formatRate(t.http5xxRate ?? 0)}`,
+            level: maxLevel(http4xxLevel, getErrorLevel(t.http5xxRate, 1)),
+          },
+        ]
+      : []),
     { label: 'InfluxDB Write QPS', value: formatRate(t.influxWriteQps) },
+    { label: 'PRW Samples Rate', value: formatRate(t.prwSamplesRate, ' samples/s') },
+    { label: 'OTLP Rows Rate', value: formatRate(otlpRows, ' rows/s') },
     { label: 'gRPC QPS / P99', value: `${formatRate(t.grpcQps)} · ${formatDurationMs(t.grpcP99Ms)}` },
     { label: 'MySQL QPS / Conns', value: `${formatRate(t.mysqlQps)} · ${t.mysqlConns ?? '—'}` },
     { label: 'PostgreSQL QPS / Conns', value: `${formatRate(t.pgQps)} · ${t.pgConns ?? '—'}` },
-    { label: 'Protocol Error Rate', value: formatRate(userErrorRate), level: errorLevel },
+    { label: 'Protocol Error Rate (Total)', value: formatRate(userErrorRate), level: errorLevel },
   ]
 
   // F2 Admission & Sessions
@@ -425,9 +463,12 @@ export function buildInsightSnapshot(params: {
   ]
 
   // F3 PRW Batcher
-  const f3Level = computeF3Level(t.prwDroppedRowsRate, t.prwFlushFailuresRate, t.prwPendingRows)
+  const f3Level = computeF3Level(t.prwDroppedRowsRate, t.prwFlushFailuresRate, t.prwPendingRows, t.prwSamplesRate)
   if (f3Level >= 3) pushAlert(f3Level, 'card-F3', 'F3', `F3 PRW batcher`)
+  const f3HasAsyncBatcher = t.prwPendingRows !== null || t.prwFlushP99Ms !== null
   details.F3 = [
+    { label: 'PRW Samples Rate', value: formatRate(t.prwSamplesRate, ' samples/s') },
+    { label: 'Ingest Mode', value: f3HasAsyncBatcher ? 'Async Batcher' : 'Direct (sync)' },
     { label: 'Pending Rows', value: formatCompactNumber(t.prwPendingRows) },
     { label: 'Pending Batches / Workers', value: `${t.prwPendingBatches ?? '—'} / ${t.prwPendingWorkers ?? '—'}` },
     { label: 'Flush P99 Latency', value: formatDurationMs(t.prwFlushP99Ms) },
@@ -439,11 +480,16 @@ export function buildInsightSnapshot(params: {
     { label: 'Flush Failures', value: formatRate(t.prwFlushFailuresRate) },
   ]
 
-  // F4 Pipeline ETL
-  const f4Level: WatermarkLevel =
-    t.pipelineCacheHitPct !== null
-      ? getLevelHigherBetter(t.pipelineCacheHitPct)
-      : levelByActivity(Boolean(logsDocs && logsDocs > 0))
+  // F4 Pipeline ETL (cap cache-hit degradation at L4 and ignore ultra-low lookup rates < 2/s)
+  let f4Level: WatermarkLevel = levelByActivity(Boolean(logsDocs && logsDocs > 0))
+  if (t.pipelineCacheHitPct !== null) {
+    if (t.pipelineCacheLookupRate !== null && t.pipelineCacheLookupRate < 2) {
+      f4Level = t.pipelineCacheHitPct >= 80 ? 2 : levelByActivity(Boolean(logsDocs && logsDocs > 0), 1)
+    } else {
+      const rawF4Lvl = getLevelHigherBetter(t.pipelineCacheHitPct, { low: 95, normal: 85, warn: 70, high: 50 })
+      f4Level = rawF4Lvl === 5 ? 4 : rawF4Lvl
+    }
+  }
   if (f4Level >= 3) pushAlert(f4Level, 'card-F4', 'F4', `F4 Pipeline cache ${formatPercent(t.pipelineCacheHitPct, 0)}`)
   details.F4 = [
     { label: 'Logs Ingestion (HTTP / Loki / ES)', value: formatRate(logsDocs, ' docs/s') },
@@ -499,9 +545,16 @@ export function buildInsightSnapshot(params: {
           getLatencyLevel(qWaterfall.totalAvgMs, { normal: 15, warn: 100, high: 250, critical: 500 })
         )
   if (f6Level >= 3) pushAlert(f6Level, 'card-F6', 'F6', `F6 Query ${formatDurationMs(qWaterfall.totalAvgMs)}`)
+  const mergeScanPollAvgMs =
+    t.queryStageAvgMs.merge_scan_poll !== undefined && Number.isFinite(t.queryStageAvgMs.merge_scan_poll)
+      ? t.queryStageAvgMs.merge_scan_poll
+      : null
   details.F6 = [
     { label: 'Query Avg Total', value: formatDurationMs(qWaterfall.totalAvgMs), level: f6Level },
     ...qWaterfall.stages.map((st) => ({ label: `Stage: ${st.stage}`, value: formatDurationMs(st.avgMs) })),
+    ...(mergeScanPollAvgMs !== null && mergeScanPollAvgMs > 0
+      ? [{ label: 'Sub-stage: merge_scan_poll (in execute_plan)', value: formatDurationMs(mergeScanPollAvgMs) }]
+      : []),
     {
       label: 'Query Memory Pool',
       value: qLimitBytes
@@ -578,7 +631,8 @@ export function buildInsightSnapshot(params: {
   const d2Level = levelByErrorOrActivity(t.metricForbiddenRate, 3, Boolean(mitoRegions), 1)
   if (d2Level >= 3) pushAlert(d2Level, 'card-D2', 'D2', `D2 Metric forbidden ${formatRate(t.metricForbiddenRate)}`)
   details.D2 = [
-    { label: 'Mito2 Regions', value: formatCompactNumber(mitoRegions) },
+    { label: 'Mito2 Internal Regions (incl. Metric data+meta)', value: formatCompactNumber(mitoRegions) },
+    { label: 'Table Regions (region_statistics)', value: formatCompactNumber(info.totalRegions) },
     { label: 'Metric Logical Regions', value: formatCompactNumber(t.metricLogicalRegions) },
     { label: 'Metric Physical Regions', value: formatCompactNumber(t.metricPhysicalRegions) },
     { label: 'Forbidden Requests', value: formatRate(t.metricForbiddenRate) },
@@ -761,10 +815,19 @@ export function buildInsightSnapshot(params: {
   if (d9Level >= 3) pushAlert(d9Level, 'card-D9', 'D9', `D9 Scan ${formatDurationMs(rWaterfall.totalAvgMs)}`)
   const rowsBeforeFilter = t.rowsInRowGroupByType.before_filtering ?? null
   const rowsAfterFilter = t.rowsInRowGroupByType.after_filtering ?? null
-  const rowFilterDropPct =
-    rowsBeforeFilter !== null && rowsBeforeFilter > 0 && rowsAfterFilter !== null
-      ? Math.max(0, Math.min(100, ((rowsBeforeFilter - rowsAfterFilter) / rowsBeforeFilter) * 100))
-      : null
+  const rowsMinmaxFiltered = t.rowsInRowGroupByType.minmax_index_filtered ?? 0
+  const rowsInvFiltered = t.rowsInRowGroupByType.inverted_index_filtered ?? 0
+  const rowsBfFiltered = t.rowsInRowGroupByType.bloom_filter_index_filtered ?? 0
+  const rowsFtFiltered = t.rowsInRowGroupByType.fulltext_index_filtered ?? 0
+  const rowsIndexFilteredTotal = rowsMinmaxFiltered + rowsInvFiltered + rowsBfFiltered + rowsFtFiltered
+  let rowFilterDropPct: number | null = null
+  if (rowsBeforeFilter !== null && rowsBeforeFilter > 0) {
+    if (rowsAfterFilter !== null) {
+      rowFilterDropPct = Math.max(0, Math.min(100, ((rowsBeforeFilter - rowsAfterFilter) / rowsBeforeFilter) * 100))
+    } else {
+      rowFilterDropPct = Math.max(0, Math.min(100, (rowsIndexFilteredTotal / rowsBeforeFilter) * 100))
+    }
+  }
   const mergeDedupRate = t.mergeFilterRowsByType.dedup ?? null
 
   const d9Rows: DetailMetricRow[] = [
@@ -809,13 +872,21 @@ export function buildInsightSnapshot(params: {
     t.indexApplyP99MsByType.bloom ??
     null
   const ftP99 = t.indexApplyP99MsByType.fulltext_index ?? t.indexApplyP99MsByType.fulltext ?? null
-  const contribTotal = rgFilteredTotal || 1
-  const pruneContrib = {
-    minmax: rgFilteredTotal > 0 ? (rgMinmax / contribTotal) * 100 : 0,
-    inverted: rgFilteredTotal > 0 ? (rgInv / contribTotal) * 100 : 0,
-    bloom: rgFilteredTotal > 0 ? (rgBf / contribTotal) * 100 : 0,
-    fulltext: rgFilteredTotal > 0 ? (rgFt / contribTotal) * 100 : 0,
-  }
+  const useRowLevelContrib = rgFilteredTotal <= 0 && rowsIndexFilteredTotal > 0
+  const contribTotal = useRowLevelContrib ? rowsIndexFilteredTotal : rgFilteredTotal || 1
+  const pruneContrib = useRowLevelContrib
+    ? {
+        minmax: (rowsMinmaxFiltered / contribTotal) * 100,
+        inverted: (rowsInvFiltered / contribTotal) * 100,
+        bloom: (rowsBfFiltered / contribTotal) * 100,
+        fulltext: (rowsFtFiltered / contribTotal) * 100,
+      }
+    : {
+        minmax: rgFilteredTotal > 0 ? (rgMinmax / contribTotal) * 100 : 0,
+        inverted: rgFilteredTotal > 0 ? (rgInv / contribTotal) * 100 : 0,
+        bloom: rgFilteredTotal > 0 ? (rgBf / contribTotal) * 100 : 0,
+        fulltext: rgFilteredTotal > 0 ? (rgFt / contribTotal) * 100 : 0,
+      }
   const d10Level: WatermarkLevel =
     t.indexCleanupFailureRate && t.indexCleanupFailureRate > 0
       ? 4
@@ -839,6 +910,14 @@ export function buildInsightSnapshot(params: {
     { label: 'Inverted Index Apply P99', value: formatDurationMs(invP99) },
     { label: 'Bloom Filter Apply P99', value: formatDurationMs(bfP99) },
     { label: 'Fulltext Index Apply P99', value: formatDurationMs(ftP99) },
+    ...(rowsIndexFilteredTotal > 0
+      ? [
+          {
+            label: 'Rows Filtered (Inv / BF / FT)',
+            value: `${formatRate(rowsInvFiltered)} / ${formatRate(rowsBfFiltered)} / ${formatRate(rowsFtFiltered)}`,
+          },
+        ]
+      : []),
     { label: 'Index Build Rate', value: formatRate(t.indexCreateRowsRate, ' rows/s') },
     { label: 'Artifact Cleanup Failures', value: formatRate(t.indexCleanupFailureRate) },
   ]
@@ -1191,8 +1270,8 @@ export function buildInsightSnapshot(params: {
   const isObjectStore = ['s3', 'oss', 'gcs', 'azblob'].includes(schemeLower)
 
   const objectBytes = sumDefined(info.sstBytes, info.indexBytes, info.manifestBytes)
-  const totalDisk = isObjectStore ? objectBytes ?? info.totalDiskBytes : info.totalDiskBytes ?? objectBytes
-  const shareBase = isObjectStore ? objectBytes ?? totalDisk : totalDisk
+  const totalDisk = objectBytes && objectBytes > 0 ? objectBytes : info.totalDiskBytes ?? objectBytes
+  const shareBase = objectBytes && objectBytes > 0 ? objectBytes : totalDisk
   const sstSharePct =
     info.sstBytes !== null && shareBase && shareBase > 0 ? Math.min(100, (info.sstBytes / shareBase) * 100) : null
   const indexSharePct =
@@ -1225,26 +1304,29 @@ export function buildInsightSnapshot(params: {
       ? getLevelHigherWorse(writeCachePct)
       : levelByActivity(Boolean(writeCacheBytes && writeCacheBytes > 0), 1)
   if (writeCacheLevel >= 3) {
-    pushAlert(writeCacheLevel, 'card-storage-wc', 'storage', `Write Cache ${formatPercent(writeCachePct, 0)}`)
+    pushAlert(writeCacheLevel, 'card-storage-wcache', 'storage', `Write Cache ${formatPercent(writeCachePct, 0)}`)
   }
 
   details.storage = [
     ...(backendLabel ? [{ label: 'Storage Backend (OpenDAL)', value: backendLabel }] : []),
     {
-      label: isObjectStore ? 'Object Storage Used' : 'Total Disk Size',
+      label: isObjectStore ? 'Object Storage Used' : 'Persisted Files (SST + Index + Manifest)',
       value: quotaBytes
         ? `${formatBytes(totalDisk)} / ${formatBytes(quotaBytes)} (${formatPercent(quotaPct, 1)})`
         : `${formatBytes(totalDisk)}${isObjectStore ? ' (Elastic)' : ''}`,
       level: quotaLevel > 0 ? quotaLevel : undefined,
     },
+    ...(info.totalDiskBytes !== null && info.totalDiskBytes !== totalDisk
+      ? [{ label: 'Est. Total Region Disk (incl. Mem/WAL)', value: formatBytes(info.totalDiskBytes) }]
+      : []),
     {
-      label: 'Parquet SST Size / Files',
+      label: 'Parquet SST Size / Total Files',
       value: `${formatBytes(info.sstBytes)} (${formatCompactNumber(info.sstNum)} files)`,
     },
     ...(l0SstFiles !== null || l1SstFiles !== null
       ? [
           {
-            label: 'SST Files by Level (L0 / L1)',
+            label: 'Data Region SSTs by Level (L0 / L1)',
             value: `L0 ${formatCompactNumber(l0SstFiles ?? 0)} / L1 ${formatCompactNumber(l1SstFiles ?? 0)}`,
           },
         ]
@@ -1407,7 +1489,7 @@ export function buildInsightSnapshot(params: {
     control: {
       databases: info.databases,
       tables: info.tables,
-      regions: mitoRegions,
+      regions: info.totalRegions ?? mitoRegions,
       totalRows: info.totalRows,
       activeProcedures: info.activeProcedures,
       flowsCount: activeFlows,
@@ -1442,6 +1524,7 @@ export function buildInsightSnapshot(params: {
         level: f2Level,
       },
       f3: {
+        samplesRate: t.prwSamplesRate,
         pendingRows: t.prwPendingRows,
         pendingBatches: t.prwPendingBatches,
         pendingWorkers: t.prwPendingWorkers,
