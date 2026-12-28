@@ -37,17 +37,16 @@
 
 <style scoped lang="less">
   .sub-card {
-    background: var(--gpt-bg-panel, #ffffff);
-    border: 1px solid rgba(71, 52, 96, 0.11);
+    background: var(--gpt-bg-panel);
+    border: 1px solid var(--gpt-border-default);
     border-radius: var(--ins-card-radius, 6px);
     padding: var(--ins-card-pad, 8px);
-    box-shadow: 0 1px 2px rgba(71, 52, 96, 0.03);
     cursor: pointer;
-    transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
 
     &:hover {
-      border-color: var(--gpt-main-purple, #702fed);
-      box-shadow: 0 0 0 2px rgba(112, 47, 237, 0.1), 0 3px 10px rgba(71, 52, 96, 0.07);
+      border-color: var(--gpt-main-purple);
+      box-shadow: 0 0 0 1px rgba(112, 47, 237, 0.12), var(--gpt-shadow-sm);
     }
 
     &--unsupported {

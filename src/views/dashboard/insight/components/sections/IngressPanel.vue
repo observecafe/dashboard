@@ -1,5 +1,5 @@
 <template>
-  <div class="role-container role-container--dark-top">
+  <div class="role-container">
     <div class="role-header">
       <span class="role-header__title">{{ $t('insight.section.ingress') }}</span>
       <span class="health-dot" :style="{ background: WATERMARK_STYLES[data.level].bar }" />

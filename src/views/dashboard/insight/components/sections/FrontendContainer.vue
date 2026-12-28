@@ -1,5 +1,5 @@
 <template>
-  <div class="role-container role-container--purple-top">
+  <div class="role-container">
     <div class="role-header">
       <div class="role-header__left">
         <span class="role-header__title">{{ $t('insight.section.frontend') }}</span>
@@ -334,6 +334,11 @@
     justify-content: space-between;
   }
 
+  .fe-body .lane {
+    flex: 1;
+    justify-content: space-between;
+  }
+
   .fe-row {
     display: grid;
     gap: 8px;
@@ -343,10 +348,12 @@
     }
 
     &--write {
+      flex: 1;
       grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
     }
 
     &--read {
+      flex: 1;
       grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
     }
   }

@@ -1,29 +1,30 @@
 <template>
   <div ref="pageRef" class="insight-page">
-    <!-- ==================== TOP TOOLBAR ==================== -->
-    <header class="insight-toolbar">
-      <div class="insight-toolbar__left">
-        <div class="insight-title-group">
-          <h1 class="insight-title">{{ $t('insight.title') }}</h1>
-          <span class="insight-badge">{{ $t('insight.subtitle') }}</span>
-          <span v-if="snapshot" class="mode-pill">
+    <!-- ==================== 1. STANDARD PAGE HEADER (.gpt-page-header) ==================== -->
+    <header class="gpt-page-header insight-page-header">
+      <div class="insight-page-header__main">
+        <h1 class="insight-page-header__title">{{ $t('insight.title') }}</h1>
+        <span class="gpt-text-page-subtitle insight-page-header__subtitle">
+          {{ $t('insight.subtitle') }}
+          <template v-if="snapshot">
+            ·
             {{ isCluster ? `${$t('insight.mode.cluster')} (${snapshot.nodeCount})` : $t('insight.mode.standalone') }}
-          </span>
-        </div>
+          </template>
+        </span>
       </div>
 
-      <div v-if="!isCluster" class="insight-toolbar__right">
+      <div v-if="!isCluster" class="insight-page-header__actions">
         <!-- Refresh Interval Selector -->
         <div class="toolbar-control">
           <span class="live-dot" :class="{ 'is-live': settings.refreshIntervalMs > 0 }" />
-          <a-select v-model="settings.refreshIntervalMs" size="mini" :style="{ width: '92px' }">
+          <a-select v-model="settings.refreshIntervalMs" size="small" :style="{ width: '96px' }">
             <a-option :value="5000">5s</a-option>
             <a-option :value="10000">10s</a-option>
             <a-option :value="30000">30s</a-option>
             <a-option :value="0">{{ $t('insight.refresh.paused') }}</a-option>
           </a-select>
           <a-tooltip mini :content="$t('insight.refresh.now')">
-            <a-button size="mini" type="text" :loading="refreshing" @click="refreshNow">
+            <a-button size="small" type="outline" :loading="refreshing" @click="refreshNow">
               <template #icon>
                 <svg class="icon-14">
                   <use href="#refresh" />
@@ -34,21 +35,35 @@
         </div>
 
         <!-- Limits Settings Button -->
-        <a-button size="mini" type="outline" @click="limitsModalVisible = true">
+        <a-button size="small" type="outline" @click="limitsModalVisible = true">
           {{ $t('insight.limits.button') }}
         </a-button>
 
         <!-- Fit View Toggle -->
-        <a-button size="mini" :type="fitScale ? 'primary' : 'outline'" @click="toggleFitScale">
+        <a-button size="small" :type="fitScale ? 'primary' : 'outline'" @click="toggleFitScale">
           {{ $t('insight.fitWindow') }}
         </a-button>
 
         <!-- Fullscreen Toggle -->
-        <a-button size="mini" type="outline" @click="toggleFullscreen">
+        <a-button size="small" type="outline" @click="toggleFullscreen">
           {{ $t('insight.fullscreen') }}
         </a-button>
+      </div>
+    </header>
 
-        <!-- Compact Watermark Legend -->
+    <!-- ==================== 2. SECONDARY STATUS & ALERT TOOLBAR (.gpt-results-toolbar) ==================== -->
+    <div v-if="!isCluster && snapshot" class="gpt-results-toolbar insight-status-bar tabular">
+      <div class="insight-status-bar__left">
+        <strong v-if="snapshot.process.version" class="insight-status-bar__ver">
+          GreptimeDB v{{ snapshot.process.version }}
+        </strong>
+        <span v-if="snapshot.process.version" class="status-sep">·</span>
+        <span>{{ activeSourceLabel }}</span>
+        <template v-if="snapshot.activeSource === 'metrics'">
+          <span class="status-sep">·</span>
+          <span>{{ $t('insight.source.samples', { count: snapshot.sampleCount }) }}</span>
+        </template>
+
         <div class="watermark-legend">
           <span class="legend-item"><i style="background: #d2cce0" />{{ $t('insight.legend.idle') }}</span>
           <span class="legend-item"><i style="background: #4ade9c" />{{ $t('insight.legend.low') }}</span>
@@ -58,14 +73,47 @@
           <span class="legend-item"><i style="background: #ea325f" />{{ $t('insight.legend.critical') }}</span>
         </div>
       </div>
-    </header>
+
+      <div class="insight-status-bar__right">
+        <div class="alert-strip">
+          <span v-if="snapshot.alerts.length === 0" class="alert-ok">
+            <i class="status-dot-green" />
+            {{ $t('insight.status.allHealthy') }}
+          </span>
+          <template v-else>
+            <button
+              v-if="criticalAlerts.length > 0"
+              type="button"
+              class="alert-pill alert-pill--crit"
+              @click="focusAlert(criticalAlerts[0].cardId)"
+            >
+              {{ $t('insight.status.criticalCount', { count: criticalAlerts.length }) }}
+            </button>
+            <button
+              v-if="warningAlerts.length > 0"
+              type="button"
+              class="alert-pill alert-pill--warn"
+              @click="focusAlert(warningAlerts[0].cardId)"
+            >
+              {{ $t('insight.status.warningCount', { count: warningAlerts.length }) }}
+            </button>
+            <button type="button" class="alert-locate-link" @click="focusAlert(snapshot.alerts[0].cardId)">
+              {{ $t('insight.status.locate', { label: snapshot.alerts[0].label }) }}
+            </button>
+          </template>
+        </div>
+
+        <span class="status-divider" />
+        <span class="status-time">{{ $t('insight.status.lastRefresh') }}: {{ formattedTime }}</span>
+      </div>
+    </div>
 
     <!-- ==================== CONTEXT BANNERS ==================== -->
     <a-alert v-if="!isCluster && snapshot?.activeSource === 'sql_only'" type="warning" banner class="insight-banner">
       {{ $t('insight.degradedBanner') }}
     </a-alert>
 
-    <!-- ==================== SCROLLABLE ARCHITECTURE CANVAS ==================== -->
+    <!-- ==================== SCROLLABLE WORKBENCH CANVAS ==================== -->
     <main ref="viewportRef" class="insight-canvas">
       <div v-if="loading && !snapshot" class="insight-loading">
         <a-spin />
@@ -92,8 +140,8 @@
       </div>
 
       <div v-else-if="snapshot" ref="scalerRef" class="insight-scaler" :style="scalerStyle">
-        <!-- STANDALONE PROCESS CONTAINER -->
-        <div class="process-shell">
+        <!-- SURFACE 1: UNIFIED PROCESS & LOCAL CONTROL OVERVIEW CARD -->
+        <section class="overview-card">
           <div id="process-header" class="process-header">
             <div class="process-identity">
               <span class="process-badge">{{ $t('insight.process.badge') }}</span>
@@ -171,7 +219,7 @@
             </div>
           </div>
 
-          <!-- Local Control Plane Compact Strip -->
+          <!-- Integrated Local Control Plane Strip -->
           <div class="local-control-bar tabular">
             <div class="local-control-bar__items">
               <span class="local-control-bar__title">
@@ -203,104 +251,55 @@
             </div>
             <span class="local-control-bar__hint">{{ $t('insight.localControl.standaloneHint') }}</span>
           </div>
+        </section>
 
-          <!-- ==================== 4-COLUMN DATA PLANE WITH ANIMATED PIPES ==================== -->
-          <div class="data-plane-grid">
-            <IngressPanel
-              :data="snapshot.ingress"
-              :is-sampling="snapshot.isSamplingRates"
-              :flashing-card-id="flashingCardId"
-              @select="openModuleDrawer"
-            />
+        <!-- SURFACE 2: 4-COLUMN DATA PLANE WITH ANIMATED PIPES -->
+        <div class="data-plane-grid">
+          <IngressPanel
+            :data="snapshot.ingress"
+            :is-sampling="snapshot.isSamplingRates"
+            :flashing-card-id="flashingCardId"
+            @select="openModuleDrawer"
+          />
 
-            <!-- Pipe Bridge 1: Ingress <-> Frontend -->
-            <div class="pipe-col">
-              <FlowPipe :pipe="snapshot.pipes.p1WriteIn" :sub-label="$t('insight.pipe.write')" />
-              <FlowPipe :pipe="snapshot.pipes.p2QueryIn" :sub-label="$t('insight.pipe.read')" />
-            </div>
-
-            <div class="fe-flow-col">
-              <FrontendContainer
-                class="fe-flow-col__fe"
-                :data="snapshot.frontend"
-                :flashing-card-id="flashingCardId"
-                @select="openModuleDrawer"
-              />
-              <FlownodeBar
-                :data="snapshot.flownode"
-                :mirror-rate="snapshot.frontend.f5.flowMirrorRate"
-                @select="openModuleDrawer"
-              />
-            </div>
-
-            <!-- Pipe Bridge 2: Frontend <-> Datanode -->
-            <div class="pipe-col">
-              <FlowPipe :pipe="snapshot.pipes.p3FeToDnWrite" :sub-label="$t('insight.pipe.inProcWrite')" />
-              <FlowPipe :pipe="snapshot.pipes.p4FeToDnRead" :sub-label="$t('insight.pipe.regionRead')" />
-            </div>
-
-            <DatanodeContainer
-              :data="snapshot.datanode"
-              :flashing-card-id="flashingCardId"
-              @select="openModuleDrawer"
-            />
-
-            <!-- Pipe Bridge 3: Datanode <-> Storage -->
-            <div class="pipe-col">
-              <FlowPipe :pipe="snapshot.pipes.p5DnToStorageWrite" :sub-label="$t('insight.pipe.flushWrite')" />
-              <FlowPipe :pipe="snapshot.pipes.p6StorageToDnRead" :sub-label="$t('insight.pipe.sstRead')" />
-            </div>
-
-            <StoragePanel :data="snapshot.storage" @select="openModuleDrawer" />
+          <!-- Pipe Bridge 1: Ingress <-> Frontend -->
+          <div class="pipe-col">
+            <FlowPipe :pipe="snapshot.pipes.p1WriteIn" :sub-label="$t('insight.pipe.write')" />
+            <FlowPipe :pipe="snapshot.pipes.p2QueryIn" :sub-label="$t('insight.pipe.read')" />
           </div>
+
+          <div class="fe-flow-col">
+            <FrontendContainer
+              class="fe-flow-col__fe"
+              :data="snapshot.frontend"
+              :flashing-card-id="flashingCardId"
+              @select="openModuleDrawer"
+            />
+            <FlownodeBar
+              :data="snapshot.flownode"
+              :mirror-rate="snapshot.frontend.f5.flowMirrorRate"
+              @select="openModuleDrawer"
+            />
+          </div>
+
+          <!-- Pipe Bridge 2: Frontend <-> Datanode -->
+          <div class="pipe-col">
+            <FlowPipe :pipe="snapshot.pipes.p3FeToDnWrite" :sub-label="$t('insight.pipe.inProcWrite')" />
+            <FlowPipe :pipe="snapshot.pipes.p4FeToDnRead" :sub-label="$t('insight.pipe.regionRead')" />
+          </div>
+
+          <DatanodeContainer :data="snapshot.datanode" :flashing-card-id="flashingCardId" @select="openModuleDrawer" />
+
+          <!-- Pipe Bridge 3: Datanode <-> Storage -->
+          <div class="pipe-col">
+            <FlowPipe :pipe="snapshot.pipes.p5DnToStorageWrite" :sub-label="$t('insight.pipe.flushWrite')" />
+            <FlowPipe :pipe="snapshot.pipes.p6StorageToDnRead" :sub-label="$t('insight.pipe.sstRead')" />
+          </div>
+
+          <StoragePanel :data="snapshot.storage" @select="openModuleDrawer" />
         </div>
       </div>
     </main>
-
-    <!-- ==================== BOTTOM GLOBAL STATUS & ALERT BAR ==================== -->
-    <footer v-if="!isCluster" class="insight-footer tabular">
-      <div class="insight-footer__left">
-        <strong v-if="snapshot?.process.version">GreptimeDB v{{ snapshot.process.version }}</strong>
-        <span v-if="snapshot?.process.version">·</span>
-        <span>{{ activeSourceLabel }}</span>
-        <template v-if="snapshot?.activeSource === 'metrics'">
-          <span>·</span>
-          <span>{{ $t('insight.source.samples', { count: snapshot.sampleCount }) }}</span>
-        </template>
-      </div>
-
-      <div class="insight-footer__right">
-        <div v-if="snapshot" class="alert-strip">
-          <span v-if="snapshot.alerts.length === 0" class="alert-ok">
-            <i class="status-dot-green" />
-            {{ $t('insight.status.allHealthy') }}
-          </span>
-          <template v-else>
-            <button
-              v-if="criticalAlerts.length > 0"
-              type="button"
-              class="alert-pill alert-pill--crit"
-              @click="focusAlert(criticalAlerts[0].cardId)"
-            >
-              {{ $t('insight.status.criticalCount', { count: criticalAlerts.length }) }}
-            </button>
-            <button
-              v-if="warningAlerts.length > 0"
-              type="button"
-              class="alert-pill alert-pill--warn"
-              @click="focusAlert(warningAlerts[0].cardId)"
-            >
-              {{ $t('insight.status.warningCount', { count: warningAlerts.length }) }}
-            </button>
-            <button type="button" class="alert-locate-link" @click="focusAlert(snapshot.alerts[0].cardId)">
-              {{ $t('insight.status.locate', { label: snapshot.alerts[0].label }) }}
-            </button>
-          </template>
-        </div>
-
-        <span v-if="snapshot" class="footer-time"> {{ $t('insight.status.lastRefresh') }}: {{ formattedTime }} </span>
-      </div>
-    </footer>
 
     <!-- ==================== L3 DETAIL DRAWER ==================== -->
     <DetailDrawer
@@ -399,7 +398,7 @@
     if (!fitScale.value || Math.abs(scaleFactor.value - 1) < 0.01) return undefined
     return {
       transform: `scale(${scaleFactor.value.toFixed(3)})`,
-      transformOrigin: scaleFactor.value < 1 ? 'top left' : 'center center',
+      transformOrigin: scaleFactor.value < 1 ? 'top left' : 'top center',
     }
   })
 
@@ -448,12 +447,12 @@
       scaleFactor.value = 1
       return
     }
-    const availW = viewportRef.value.clientWidth - 36
-    const availH = viewportRef.value.clientHeight - 36
-    const natW = scalerRef.value?.offsetWidth || 1240
-    const natH = scalerRef.value?.offsetHeight || 760
+    const availW = viewportRef.value.clientWidth - 32
+    const availH = viewportRef.value.clientHeight - 32
+    const natW = scalerRef.value?.offsetWidth || 1210
+    const natH = scalerRef.value?.offsetHeight || 740
     const ratio = Math.min(availW / natW, availH / natH)
-    scaleFactor.value = Math.max(0.65, Math.min(1.28, ratio))
+    scaleFactor.value = Math.max(0.65, Math.min(1.22, ratio))
   }
 
   function toggleFitScale() {
@@ -513,12 +512,10 @@
 
 <style scoped lang="less">
   .insight-page {
-    --ins-shell-pad: 10px 12px;
-    --ins-shell-gap: 8px;
-    --ins-shell-radius: 12px;
-    --ins-role-radius: 8px;
-    --ins-role-pad: 8px;
-    --ins-role-gap: 7px;
+    --ins-stage-gap: 10px;
+    --ins-role-radius: var(--gpt-radius-md, 8px);
+    --ins-role-pad: 9px;
+    --ins-role-gap: 8px;
     --ins-card-radius: 6px;
     --ins-card-pad: 8px;
     --ins-card-title-fs: 11px;
@@ -534,18 +531,14 @@
     flex-direction: column;
     height: 100%;
     min-height: 0;
-    background: var(--gpt-bg-app, #f6f5f9);
-    color: var(--gpt-main-dark, #473460);
+    background: var(--gpt-bg-app);
+    color: var(--gpt-text-primary);
     overflow: hidden;
 
     @media (min-width: 1800px) {
-      --ins-shell-pad: 16px 20px;
-      --ins-shell-gap: 12px;
-      --ins-shell-radius: 14px;
-      --ins-role-radius: 10px;
-      --ins-role-pad: 11px;
+      --ins-stage-gap: 14px;
+      --ins-role-pad: 12px;
       --ins-role-gap: 10px;
-      --ins-card-radius: 8px;
       --ins-card-pad: 10px 11px;
       --ins-card-title-fs: 12px;
       --ins-body-fs: 11.5px;
@@ -558,93 +551,71 @@
     }
 
     @media (min-width: 2200px) and (min-height: 1050px) {
-      --ins-shell-pad: 22px 26px;
-      --ins-shell-gap: 16px;
-      --ins-shell-radius: 16px;
-      --ins-role-radius: 12px;
+      --ins-stage-gap: 16px;
       --ins-role-pad: 14px;
       --ins-role-gap: 12px;
-      --ins-card-radius: 10px;
       --ins-card-pad: 12px 14px;
       --ins-card-title-fs: 13px;
       --ins-body-fs: 12.5px;
       --ins-metric-fs: 12px;
       --ins-hero-fs: 24px;
       --ins-mid-fs: 18px;
-      --ins-role-title-fs: 13.5px;
-      --ins-pipe-rate-fs: 12.5px;
+      --ins-role-title-fs: 13px;
+      --ins-pipe-rate-fs: 12px;
       --ins-pipe-sub-fs: 11px;
     }
   }
 
-  .insight-toolbar {
-    flex-shrink: 0;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+  /* ---- Standard Dashboard Page Header ---- */
+  .insight-page-header {
     justify-content: space-between;
-    gap: 10px;
-    padding: 8px 16px;
-    background: var(--gpt-bg-panel, #ffffff);
-    border-bottom: 1px solid var(--gpt-border-default, rgba(71, 52, 96, 0.09));
-  }
-
-  .insight-toolbar__left,
-  .insight-toolbar__right {
-    display: flex;
-    align-items: center;
-    gap: 8px;
+    gap: var(--gpt-gap-lg);
     flex-wrap: wrap;
   }
 
-  .insight-title-group {
+  .insight-page-header__main {
+    display: flex;
+    align-items: baseline;
+    gap: var(--gpt-gap-lg);
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .insight-page-header__title {
+    margin: 0;
+    font-size: var(--gpt-font-xl);
+    font-weight: var(--gpt-font-weight-bold);
+    line-height: 1.2;
+    color: var(--gpt-text-primary);
+  }
+
+  .insight-page-header__subtitle {
+    font-size: var(--gpt-font-md);
+    font-weight: var(--gpt-font-weight-regular);
+    color: var(--gpt-text-secondary);
+  }
+
+  .insight-page-header__actions {
     display: flex;
     align-items: center;
-    gap: 8px;
-  }
-
-  .insight-title {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 700;
-    color: var(--gpt-main-dark, #473460);
-    line-height: 1.2;
-  }
-
-  .insight-badge {
-    font-size: 11px;
-    font-weight: 600;
-    padding: 1px 7px;
-    border-radius: 4px;
-    background: #f7f3fc;
-    border: 1px solid rgba(196, 168, 240, 0.65);
-    color: var(--gpt-main-purple, #702fed);
-  }
-
-  .mode-pill {
-    font-size: 11px;
-    font-weight: 600;
-    padding: 1px 8px;
-    border-radius: 999px;
-    background: #f0edf5;
-    color: var(--gpt-brand-700, #5a4a70);
+    gap: var(--gpt-gap-md);
+    flex-wrap: wrap;
   }
 
   .toolbar-control {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    font-size: 11px;
+    gap: var(--gpt-gap-sm);
   }
 
   .live-dot {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: #b0a8c4;
+    background: var(--gpt-text-muted);
 
     &.is-live {
-      background: #20c37b;
+      background: var(--success-color, #20c37b);
       animation: insight-live-pulse 1.8s ease-in-out infinite;
     }
   }
@@ -659,16 +630,53 @@
     }
   }
 
+  /* ---- Secondary Status, Legend & Alert Bar (replaces bottom double footer) ---- */
+  .insight-status-bar {
+    min-height: 36px;
+    padding: 5px var(--gpt-page-padding-x);
+    font-size: var(--gpt-font-sm);
+    color: var(--gpt-text-secondary);
+    flex-wrap: wrap;
+  }
+
+  .insight-status-bar__left,
+  .insight-status-bar__right {
+    display: flex;
+    align-items: center;
+    gap: var(--gpt-gap-md);
+    flex-wrap: wrap;
+  }
+
+  .insight-status-bar__ver {
+    color: var(--gpt-text-primary);
+    font-weight: 600;
+  }
+
+  .status-sep {
+    color: var(--gpt-text-muted);
+  }
+
+  .status-divider {
+    width: 1px;
+    height: 12px;
+    background: var(--gpt-border-strong);
+  }
+
+  .status-time {
+    color: var(--gpt-text-secondary);
+    white-space: nowrap;
+  }
+
   .watermark-legend {
     display: none;
     align-items: center;
     gap: 8px;
-    padding-left: 8px;
-    border-left: 1px solid rgba(71, 52, 96, 0.1);
-    font-size: 11px;
-    color: var(--gpt-text-secondary, #8b7ba8);
+    padding-left: var(--gpt-gap-md);
+    border-left: 1px solid var(--gpt-border-default);
+    font-size: var(--gpt-font-sm);
+    color: var(--gpt-text-secondary);
 
-    @media (min-width: 1460px) {
+    @media (min-width: 1320px) {
       display: inline-flex;
     }
   }
@@ -680,8 +688,8 @@
 
     i {
       display: inline-block;
-      width: 9px;
-      height: 9px;
+      width: 8px;
+      height: 8px;
       border-radius: 2px;
     }
   }
@@ -690,15 +698,23 @@
     flex-shrink: 0;
   }
 
+  /* ---- Main Workbench Canvas (aligned with Flow / Signals Explore) ---- */
   .insight-canvas {
     flex: 1;
     min-height: 0;
     overflow: auto;
     display: flex;
     flex-direction: column;
-    padding: clamp(10px, 1.8vh, 32px) clamp(12px, 2.2vw, 40px);
-    background: radial-gradient(ellipse 78% 52% at 50% 22%, rgba(112, 47, 237, 0.048), transparent 72%),
-      var(--gpt-bg-app, #f6f5f9);
+    padding: 12px var(--gpt-page-padding-x);
+    background: var(--gpt-bg-app);
+
+    @media (min-width: 1800px) {
+      padding: 16px 20px;
+    }
+
+    @media (min-width: 2200px) {
+      padding: 20px 24px;
+    }
   }
 
   .insight-loading {
@@ -709,6 +725,7 @@
   }
 
   .cluster-notice-wrap {
+    flex: 1;
     min-height: 420px;
     display: flex;
     align-items: center;
@@ -720,10 +737,10 @@
     max-width: 520px;
     width: 100%;
     padding: 28px 32px;
-    border-radius: 12px;
-    background: var(--gpt-bg-panel, #ffffff);
-    border: 1px solid rgba(112, 47, 237, 0.2);
-    box-shadow: 0 4px 20px rgba(71, 52, 96, 0.06);
+    border-radius: var(--gpt-radius-md);
+    background: var(--gpt-bg-panel);
+    border: 1px solid var(--gpt-border-default);
+    box-shadow: var(--gpt-shadow-sm);
     text-align: center;
     display: flex;
     flex-direction: column;
@@ -732,67 +749,61 @@
   }
 
   .cluster-notice-card__badge {
-    font-size: 11px;
-    font-weight: 700;
+    font-size: var(--gpt-font-sm);
+    font-weight: 600;
     padding: 2px 10px;
     border-radius: 999px;
-    background: #f7f3fc;
-    border: 1px solid rgba(196, 168, 240, 0.7);
-    color: var(--gpt-main-purple, #702fed);
+    background: var(--gpt-nav-active-bg);
+    color: var(--gpt-main-purple);
   }
 
   .cluster-notice-card__title {
     margin: 0;
-    font-size: 17px;
+    font-size: var(--gpt-font-xl);
     font-weight: 700;
-    color: var(--gpt-main-dark, #473460);
+    color: var(--gpt-text-primary);
   }
 
   .cluster-notice-card__desc {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--gpt-font-md);
     line-height: 1.65;
-    color: var(--gpt-brand-700, #5a4a70);
+    color: var(--gpt-brand-700);
   }
 
   .cluster-notice-card__meta {
     display: inline-flex;
     align-items: center;
     gap: 12px;
-    font-size: 11px;
-    color: var(--gpt-text-secondary, #8b7ba8);
+    font-size: var(--gpt-font-sm);
+    color: var(--gpt-text-secondary);
     padding: 4px 12px;
-    border-radius: 6px;
-    background: #fafafa;
-    border: 1px solid rgba(71, 52, 96, 0.08);
+    border-radius: var(--gpt-radius-sm);
+    background: var(--gpt-bg-surface);
+    border: 1px solid var(--gpt-border-default);
   }
 
   .insight-scaler {
     width: 100%;
-    min-width: 1210px;
-    max-width: 1680px;
-    margin: auto;
-    transform-origin: center center;
-    transition: transform 0.2s ease;
-
-    @media (min-width: 1800px) {
-      max-width: 1880px;
-    }
-
-    @media (min-width: 2200px) and (min-height: 1050px) {
-      max-width: 2080px;
-    }
-  }
-
-  .process-shell {
-    background: var(--gpt-bg-panel, #ffffff);
-    border: 1px solid rgba(71, 52, 96, 0.11);
-    border-radius: var(--ins-shell-radius);
-    box-shadow: 0 1px 2px rgba(71, 52, 96, 0.04), 0 12px 32px -10px rgba(71, 52, 96, 0.08);
-    padding: var(--ins-shell-pad);
+    min-width: 1180px;
+    max-width: 2240px;
+    margin: 0 auto;
+    flex: 1 0 auto;
     display: flex;
     flex-direction: column;
-    gap: var(--ins-shell-gap);
+    gap: var(--ins-stage-gap);
+    transform-origin: top left;
+    transition: transform 0.2s ease;
+  }
+
+  /* ---- Surface 1: Unified Process & Control Overview Card (.gpt-surface-card) ---- */
+  .overview-card {
+    flex-shrink: 0;
+    background: var(--gpt-bg-panel);
+    border: 1px solid var(--gpt-border-default);
+    border-radius: var(--gpt-radius-md);
+    box-shadow: var(--gpt-shadow-sm);
+    overflow: hidden;
   }
 
   .process-header {
@@ -801,8 +812,11 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding-bottom: var(--ins-shell-gap);
-    border-bottom: 1px solid rgba(71, 52, 96, 0.09);
+    padding: 10px 14px;
+
+    @media (min-width: 1800px) {
+      padding: 12px 18px;
+    }
   }
 
   .process-identity {
@@ -813,41 +827,41 @@
   }
 
   .process-badge {
-    font-size: 11px;
+    font-size: var(--gpt-font-sm);
     font-weight: 700;
     padding: 2px 8px;
-    border-radius: 4px;
-    background: var(--gpt-main-dark, #473460);
-    color: #ffffff;
+    border-radius: var(--gpt-radius-sm);
+    background: var(--gpt-main-dark);
+    color: var(--gpt-text-inverse);
     letter-spacing: 0.02em;
   }
 
   .process-host {
-    font-size: 13px;
+    font-size: var(--gpt-font-md);
     font-weight: 700;
-    color: var(--gpt-main-dark, #473460);
+    color: var(--gpt-text-primary);
   }
 
   .process-meta {
-    font-size: 11px;
-    color: var(--gpt-text-secondary, #8b7ba8);
+    font-size: var(--gpt-font-base);
+    color: var(--gpt-text-secondary);
 
     strong {
-      color: var(--gpt-main-dark, #473460);
+      color: var(--gpt-text-primary);
     }
   }
 
   .sampling-pill {
-    font-size: 11px;
+    font-size: var(--gpt-font-sm);
     padding: 1px 8px;
     border-radius: 999px;
-    background: #f7f3fc;
-    color: var(--gpt-main-purple, #702fed);
+    background: var(--gpt-nav-active-bg);
+    color: var(--gpt-main-purple);
     font-weight: 600;
   }
 
   .fd-warn-pill {
-    font-size: 11px;
+    font-size: var(--gpt-font-sm);
     font-weight: 700;
     padding: 1px 7px;
     border-radius: 999px;
@@ -864,12 +878,12 @@
 
   .res-clickable {
     cursor: pointer;
-    border-radius: 6px;
+    border-radius: var(--gpt-radius-sm);
     padding: 2px 4px;
     transition: background-color 0.15s ease;
 
     &:hover {
-      background: rgba(112, 47, 237, 0.05);
+      background: var(--gpt-nav-active-bg);
     }
   }
 
@@ -881,10 +895,10 @@
     }
 
     @media (min-width: 2200px) and (min-height: 1050px) {
-      width: 268px;
+      width: 276px;
 
       &--sm {
-        width: 204px;
+        width: 212px;
       }
     }
   }
@@ -892,19 +906,19 @@
   .res-bar-head {
     display: flex;
     justify-content: space-between;
-    font-size: 11px;
+    font-size: var(--ins-body-fs);
     margin-bottom: 4px;
     gap: 8px;
   }
 
   .res-label {
-    color: var(--gpt-text-secondary, #8b7ba8);
+    color: var(--gpt-text-secondary);
     white-space: nowrap;
   }
 
   .res-val {
     font-weight: 600;
-    color: var(--gpt-main-dark, #473460);
+    color: var(--gpt-text-primary);
     white-space: nowrap;
   }
 
@@ -914,15 +928,18 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 6px 12px;
-    border-radius: 6px;
-    background: #fafafa;
-    border: 1px solid rgba(71, 52, 96, 0.09);
-    font-size: 11px;
-    color: var(--gpt-text-secondary, #8b7ba8);
+    padding: 6px 14px;
+    background: var(--gpt-bg-header);
+    border-top: 1px solid var(--gpt-border-default);
+    font-size: var(--ins-body-fs);
+    color: var(--gpt-text-secondary);
+
+    @media (min-width: 1800px) {
+      padding: 8px 18px;
+    }
 
     strong {
-      color: var(--gpt-main-dark, #473460);
+      color: var(--gpt-text-primary);
     }
   }
 
@@ -937,13 +954,13 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    color: var(--gpt-main-purple, #702fed);
-    font-weight: 700;
+    color: var(--gpt-text-primary);
+    font-weight: 600;
   }
 
   .local-control-bar__hint {
-    font-size: 11px;
-    color: var(--gpt-text-secondary, #8b7ba8);
+    font-size: var(--gpt-font-sm);
+    color: var(--gpt-text-muted);
   }
 
   .status-dot-green {
@@ -951,7 +968,7 @@
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: #20c37b;
+    background: var(--success-color, #20c37b);
   }
 
   .text-ok {
@@ -959,34 +976,37 @@
   }
 
   .text-purple {
-    color: var(--gpt-main-purple, #702fed) !important;
+    color: var(--gpt-main-purple) !important;
   }
 
+  /* ---- Surface 2: 4-Column Data Plane Stage ---- */
   .data-plane-grid {
+    flex: 1 0 auto;
+    max-height: 800px;
     display: grid;
     align-items: stretch;
     grid-template-columns: 164px 32px minmax(334px, 1fr) 34px minmax(436px, 1.32fr) 32px 176px;
 
     @media (min-width: 1800px) {
       grid-template-columns:
-        minmax(192px, 0.44fr)
-        minmax(42px, 50px)
+        minmax(196px, 0.44fr)
+        minmax(42px, 52px)
         minmax(420px, 1fr)
-        minmax(48px, 56px)
-        minmax(540px, 1.32fr)
-        minmax(42px, 50px)
-        minmax(204px, 0.48fr);
+        minmax(48px, 58px)
+        minmax(540px, 1.34fr)
+        minmax(42px, 52px)
+        minmax(210px, 0.48fr);
     }
 
     @media (min-width: 2200px) and (min-height: 1050px) {
       grid-template-columns:
-        minmax(220px, 0.44fr)
+        minmax(224px, 0.44fr)
         minmax(48px, 60px)
         minmax(480px, 1fr)
-        minmax(54px, 64px)
-        minmax(620px, 1.34fr)
+        minmax(54px, 66px)
+        minmax(620px, 1.36fr)
         minmax(48px, 60px)
-        minmax(236px, 0.48fr);
+        minmax(240px, 0.48fr);
     }
   }
 
@@ -1008,32 +1028,6 @@
     padding: 48px 0 96px;
   }
 
-  .insight-footer {
-    flex-shrink: 0;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 6px 16px;
-    background: var(--gpt-bg-panel, #ffffff);
-    border-top: 1px solid var(--gpt-border-default, rgba(71, 52, 96, 0.09));
-    font-size: 11px;
-    color: var(--gpt-text-secondary, #8b7ba8);
-
-    strong {
-      color: var(--gpt-main-dark, #473460);
-    }
-  }
-
-  .insight-footer__left,
-  .insight-footer__right {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-
   .alert-strip {
     display: flex;
     align-items: center;
@@ -1049,7 +1043,7 @@
   }
 
   .alert-pill {
-    font-size: 11px;
+    font-size: var(--gpt-font-sm);
     font-weight: 700;
     padding: 1px 9px;
     border-radius: 999px;
@@ -1057,14 +1051,14 @@
     cursor: pointer;
 
     &--crit {
-      background: #fff0f4;
-      border-color: #f47b99;
+      background: var(--danger-bg-color, #fff0f4);
+      border-color: rgba(234, 50, 95, 0.4);
       color: #c81e45;
     }
 
     &--warn {
-      background: #fcf7e6;
-      border-color: #ebd075;
+      background: var(--warning-bg-color, #fcf7e6);
+      border-color: rgba(220, 174, 40, 0.45);
       color: #9a7308;
     }
   }
@@ -1072,26 +1066,18 @@
   .alert-locate-link {
     border: none;
     background: transparent;
-    color: var(--gpt-main-purple, #702fed);
-    font-size: 11px;
+    color: var(--gpt-main-purple);
+    font-size: var(--gpt-font-sm);
     font-weight: 600;
     cursor: pointer;
+    padding: 0;
 
     &:hover {
       text-decoration: underline;
     }
   }
 
-  .footer-time {
-    color: var(--gpt-text-secondary, #8b7ba8);
-  }
-
   .tabular {
     font-variant-numeric: tabular-nums;
-  }
-
-  .icon-14 {
-    width: 14px;
-    height: 14px;
   }
 </style>

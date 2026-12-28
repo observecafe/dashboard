@@ -1,5 +1,5 @@
 <template>
-  <div class="role-container role-container--purple-top">
+  <div class="role-container">
     <div class="role-header">
       <div class="role-header__left">
         <span class="role-header__title">{{ $t('insight.section.datanode') }}</span>
@@ -16,7 +16,7 @@
       </div>
     </div>
 
-    <div class="role-body">
+    <div class="role-body dn-body">
       <!-- Entry & Dispatch Row: D1 + D2 + D3 -->
       <div class="dn-row dn-row--entry">
         <SubModuleCard
@@ -425,6 +425,15 @@
 <style scoped lang="less">
   @import '../../styles/shared.less';
 
+  .dn-body {
+    justify-content: space-between;
+  }
+
+  .dn-body .lane {
+    flex: 1;
+    justify-content: space-between;
+  }
+
   .dn-row {
     display: grid;
     gap: 8px;
@@ -434,10 +443,12 @@
     }
 
     &--write {
+      flex: 1;
       grid-template-columns: minmax(0, 1.28fr) minmax(0, 1.04fr) minmax(0, 1.24fr);
     }
 
     &--read {
+      flex: 1;
       grid-template-columns: minmax(0, 1.28fr) minmax(0, 0.84fr) minmax(0, 1.44fr);
     }
   }
@@ -484,9 +495,9 @@
   }
 
   .bg-strip {
-    border-radius: 6px;
-    background: #f7f5fa;
-    border: 1px solid rgba(71, 52, 96, 0.1);
+    border-radius: var(--ins-card-radius, 6px);
+    background: var(--gpt-bg-surface);
+    border: 1px solid var(--gpt-border-default);
     padding: 7px 9px;
   }
 

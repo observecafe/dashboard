@@ -1,5 +1,5 @@
 <template>
-  <div class="role-container role-container--dark-top">
+  <div class="role-container">
     <div class="role-header">
       <div class="role-header__left">
         <span class="role-header__title">{{ $t('insight.section.storage') }}</span>
@@ -160,17 +160,16 @@
   @import '../../styles/shared.less';
 
   .storage-backend-pill {
-    font-size: 9px;
-    font-weight: 700;
-    padding: 1px 5px;
-    border-radius: 4px;
-    background: #f0edf5;
-    color: var(--gpt-brand-700, #5a4a70);
+    font-size: 9.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: var(--gpt-radius-sm);
+    background: var(--gpt-table-head-bg);
+    color: var(--gpt-text-secondary);
 
     &.is-object {
-      background: #efe6ff;
-      color: var(--gpt-main-purple, #702fed);
-      border: 1px solid rgba(112, 47, 237, 0.25);
+      background: var(--gpt-nav-active-bg);
+      color: var(--gpt-main-purple);
     }
   }
 

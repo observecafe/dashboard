@@ -39,7 +39,7 @@
     padding: 4px 10px;
     border-radius: 999px;
     border: 1px solid transparent;
-    font-size: 11px;
+    font-size: var(--ins-body-fs, 11px);
     cursor: pointer;
     transition: box-shadow 0.15s ease, transform 0.12s ease;
 

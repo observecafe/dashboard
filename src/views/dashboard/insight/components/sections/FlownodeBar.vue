@@ -109,7 +109,7 @@
   }
 
   .flow-container {
-    border-top: 2px solid rgba(112, 47, 237, 0.45);
+    box-shadow: var(--gpt-shadow-sm);
   }
 
   .flow-header {
@@ -167,7 +167,7 @@
     display: grid;
     grid-template-columns: minmax(0, 0.9fr) minmax(0, 1fr) minmax(0, 1.28fr);
     gap: 6px;
-    background: rgba(250, 250, 250, 0.5);
+    background: var(--gpt-bg-surface);
   }
 
   .flow-card-head {
