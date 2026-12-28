@@ -9,7 +9,7 @@
           :nodes="nodes"
           :pinned-node-id="pinnedNodeId"
           @pin="$emit('pin', $event)"
-          @open-matrix="$emit('open-matrix', $event)"
+          @open-matrix="$emit('openMatrix', $event)"
         />
         <span v-else class="role-badge">{{ $t('insight.section.embedded') }}</span>
       </div>
@@ -352,7 +352,7 @@
       </div>
 
       <!-- BACKGROUND TASKS STRIP: D7, D8, D12, D14, D16 -->
-      <div class="bg-strip" id="card-D8">
+      <div id="card-D8" class="bg-strip">
         <div class="bg-strip__head">
           <span class="bg-strip__title">{{ $t('insight.lane.bgTasks') }}</span>
         </div>
@@ -437,7 +437,7 @@
   defineEmits<{
     (e: 'select', moduleId: string): void
     (e: 'pin', nodeId: string | null): void
-    (e: 'open-matrix', role: NodeRole): void
+    (e: 'openMatrix', role: NodeRole): void
   }>()
 
   const pinnedNodeMeta = computed(() => {

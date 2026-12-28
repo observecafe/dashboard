@@ -49,6 +49,12 @@ function parsePromNumber(raw: string): number {
   return Number(raw)
 }
 
+function computeCounterDelta(currVal: number, prevVal: number | undefined): number {
+  if (prevVal === undefined) return Math.max(0, currVal)
+  if (currVal >= prevVal) return currVal - prevVal
+  return Math.max(0, currVal)
+}
+
 /**
  * Parse Prometheus text exposition format (version 0.0.4) into a structured metric map.
  */
@@ -58,23 +64,22 @@ export function parsePrometheusText(text: string, ts = Date.now()): PromSnapshot
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i].trim()
-    if (!line || line.charCodeAt(0) === 35 /* '#' */) continue
-
-    const match = LINE_RE.exec(line)
-    if (!match) continue
-
-    const name = match[1]
-    const rawLabels = match[2]
-    const value = parsePromNumber(match[3])
-    if (Number.isNaN(value)) continue
-
-    const { labels, labelKey } = parseLabels(rawLabels)
-    let bucket = metrics.get(name)
-    if (!bucket) {
-      bucket = []
-      metrics.set(name, bucket)
+    if (line && line.charCodeAt(0) !== 35 /* '#' */) {
+      const match = LINE_RE.exec(line)
+      if (match) {
+        const value = parsePromNumber(match[3])
+        if (!Number.isNaN(value)) {
+          const name = match[1]
+          const { labels, labelKey } = parseLabels(match[2])
+          let bucket = metrics.get(name)
+          if (!bucket) {
+            bucket = []
+            metrics.set(name, bucket)
+          }
+          bucket.push({ labels, labelKey, value })
+        }
+      }
     }
-    bucket.push({ labels, labelKey, value })
   }
 
   return { ts, metrics }
@@ -211,8 +216,7 @@ export class MetricsRingBuffer {
     let matched = false
     for (let i = 0; i < samples.length; i += 1) {
       const s = samples[i]
-      if (!matchesFilter(s.labels, filter)) continue
-      if (Number.isFinite(s.value)) {
+      if (matchesFilter(s.labels, filter) && Number.isFinite(s.value)) {
         sum += s.value
         matched = true
       }
@@ -230,9 +234,8 @@ export class MetricsRingBuffer {
     const samples = snap.metrics.get(name) || []
     for (let i = 0; i < samples.length; i += 1) {
       const s = samples[i]
-      if (!matchesFilter(s.labels, filter)) continue
-      const key = s.labels[groupLabel] ?? ''
-      if (Number.isFinite(s.value)) {
+      if (matchesFilter(s.labels, filter) && Number.isFinite(s.value)) {
+        const key = s.labels[groupLabel] ?? ''
         result[key] = (result[key] || 0) + s.value
       }
     }
@@ -265,17 +268,9 @@ export class MetricsRingBuffer {
     let matched = false
     for (let i = 0; i < currSamples.length; i += 1) {
       const s = currSamples[i]
-      if (!matchesFilter(s.labels, filter)) continue
-      matched = true
-      const prevVal = prevMap.get(s.labelKey)
-      if (prevVal === undefined) {
-        // New series appeared between frames: count full value if counter started at 0
-        deltaSum += Math.max(0, s.value)
-      } else if (s.value >= prevVal) {
-        deltaSum += s.value - prevVal
-      } else {
-        // Counter reset (process restart)
-        deltaSum += Math.max(0, s.value)
+      if (matchesFilter(s.labels, filter)) {
+        matched = true
+        deltaSum += computeCounterDelta(s.value, prevMap.get(s.labelKey))
       }
     }
 
@@ -308,11 +303,11 @@ export class MetricsRingBuffer {
 
     for (let i = 0; i < currSamples.length; i += 1) {
       const s = currSamples[i]
-      if (!matchesFilter(s.labels, filter)) continue
-      const prevVal = prevMap.get(s.labelKey)
-      const delta = prevVal === undefined ? Math.max(0, s.value) : s.value >= prevVal ? s.value - prevVal : s.value
-      const groupKey = s.labels[groupLabel] ?? ''
-      result[groupKey] = (result[groupKey] || 0) + delta / dtSec
+      if (matchesFilter(s.labels, filter)) {
+        const delta = computeCounterDelta(s.value, prevMap.get(s.labelKey))
+        const groupKey = s.labels[groupLabel] ?? ''
+        result[groupKey] = (result[groupKey] || 0) + delta / dtSec
+      }
     }
     return result
   }
@@ -338,15 +333,14 @@ export class MetricsRingBuffer {
     const leTotals = new Map<number, number>()
     for (let i = 0; i < currSamples.length; i += 1) {
       const s = currSamples[i]
-      if (!matchesFilter(s.labels, filter)) continue
       const leRaw = s.labels.le
-      if (leRaw === undefined) continue
-      const le = parsePromNumber(leRaw)
-      if (Number.isNaN(le)) continue
-
-      const prevVal = prevMap.get(s.labelKey)
-      const delta = prevVal === undefined ? Math.max(0, s.value) : s.value >= prevVal ? s.value - prevVal : s.value
-      leTotals.set(le, (leTotals.get(le) || 0) + delta)
+      if (matchesFilter(s.labels, filter) && leRaw !== undefined) {
+        const le = parsePromNumber(leRaw)
+        if (!Number.isNaN(le)) {
+          const delta = computeCounterDelta(s.value, prevMap.get(s.labelKey))
+          leTotals.set(le, (leTotals.get(le) || 0) + delta)
+        }
+      }
     }
 
     const buckets: Array<{ le: number; count: number }> = []
@@ -379,21 +373,20 @@ export class MetricsRingBuffer {
     const grouped = new Map<string, Map<number, number>>()
     for (let i = 0; i < currSamples.length; i += 1) {
       const s = currSamples[i]
-      if (!matchesFilter(s.labels, filter)) continue
       const leRaw = s.labels.le
-      if (leRaw === undefined) continue
-      const le = parsePromNumber(leRaw)
-      if (Number.isNaN(le)) continue
-
-      const groupKey = s.labels[groupLabel] ?? ''
-      let leTotals = grouped.get(groupKey)
-      if (!leTotals) {
-        leTotals = new Map()
-        grouped.set(groupKey, leTotals)
+      if (matchesFilter(s.labels, filter) && leRaw !== undefined) {
+        const le = parsePromNumber(leRaw)
+        if (!Number.isNaN(le)) {
+          const groupKey = s.labels[groupLabel] ?? ''
+          let leTotals = grouped.get(groupKey)
+          if (!leTotals) {
+            leTotals = new Map()
+            grouped.set(groupKey, leTotals)
+          }
+          const delta = computeCounterDelta(s.value, prevMap.get(s.labelKey))
+          leTotals.set(le, (leTotals.get(le) || 0) + delta)
+        }
       }
-      const prevVal = prevMap.get(s.labelKey)
-      const delta = prevVal === undefined ? Math.max(0, s.value) : s.value >= prevVal ? s.value - prevVal : s.value
-      leTotals.set(le, (leTotals.get(le) || 0) + delta)
     }
 
     grouped.forEach((leTotals, groupKey) => {
@@ -446,25 +439,26 @@ export class MetricsRingBuffer {
       const prev = this.frames[idx - 1]
       const curr = this.frames[idx]
       const dtSec = (curr.ts - prev.ts) / 1000
-      if (dtSec <= 0) continue
-
-      const prevSamples = prev.metrics.get(name) || []
-      const currSamples = curr.metrics.get(name) || []
-      const prevMap = new Map<string, number>()
-      for (let i = 0; i < prevSamples.length; i += 1) {
-        prevMap.set(prevSamples[i].labelKey, prevSamples[i].value)
-      }
-
-      let delta = 0
-      for (let i = 0; i < currSamples.length; i += 1) {
-        const s = currSamples[i]
-        if (!matchesFilter(s.labels, filter)) continue
-        const pv = prevMap.get(s.labelKey)
-        if (pv !== undefined) {
-          delta += s.value >= pv ? s.value - pv : s.value
+      if (dtSec > 0) {
+        const prevSamples = prev.metrics.get(name) || []
+        const currSamples = curr.metrics.get(name) || []
+        const prevMap = new Map<string, number>()
+        for (let i = 0; i < prevSamples.length; i += 1) {
+          prevMap.set(prevSamples[i].labelKey, prevSamples[i].value)
         }
+
+        let delta = 0
+        for (let i = 0; i < currSamples.length; i += 1) {
+          const s = currSamples[i]
+          if (matchesFilter(s.labels, filter)) {
+            const pv = prevMap.get(s.labelKey)
+            if (pv !== undefined) {
+              delta += s.value >= pv ? s.value - pv : s.value
+            }
+          }
+        }
+        points.push({ ts: curr.ts, value: delta / dtSec })
       }
-      points.push({ ts: curr.ts, value: delta / dtSec })
     }
     return points
   }
@@ -481,8 +475,7 @@ export class MetricsRingBuffer {
       let sum = 0
       let matched = false
       for (let i = 0; i < samples.length; i += 1) {
-        if (!matchesFilter(samples[i].labels, filter)) continue
-        if (Number.isFinite(samples[i].value)) {
+        if (matchesFilter(samples[i].labels, filter) && Number.isFinite(samples[i].value)) {
           sum += samples[i].value
           matched = true
         }

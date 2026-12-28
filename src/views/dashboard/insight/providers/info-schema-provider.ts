@@ -1,4 +1,5 @@
-import editorAPI from '@/api/editor'
+import { runInsightSQL } from '@/api/insight'
+import { readJSON, writeJSON } from '@/utils/storage'
 import type { DeployMode, NodeRole } from '../types'
 
 export interface RawClusterNode {
@@ -70,25 +71,6 @@ function toStr(v: unknown): string {
   return String(v)
 }
 
-interface SqlResultRows {
-  columns: string[]
-  rows: unknown[][]
-}
-
-async function runSafeSql(sql: string, timeoutMs = 5000): Promise<{ ok: boolean; data: SqlResultRows | null }> {
-  try {
-    const res = await editorAPI.runSQL(sql, undefined, { suppressErrorToast: true, timeout: timeoutMs })
-    const records = res?.output?.[0]?.records
-    if (!records?.schema?.column_schemas || !Array.isArray(records.rows)) {
-      return { ok: true, data: null }
-    }
-    const columns = records.schema.column_schemas.map((c: { name: string }) => c.name.toLowerCase())
-    return { ok: true, data: { columns, rows: records.rows } }
-  } catch {
-    return { ok: false, data: null }
-  }
-}
-
 const UNSUPPORTED_TTL_MS = 60 * 60 * 1000
 
 function unsupportedStorageKey(hostKey: string): string {
@@ -96,29 +78,19 @@ function unsupportedStorageKey(hostKey: string): string {
 }
 
 function loadUnsupportedTables(hostKey: string): Set<string> {
-  try {
-    const raw = window.localStorage?.getItem(unsupportedStorageKey(hostKey))
-    if (!raw) return new Set<string>()
-    const parsed = JSON.parse(raw) as { ts?: number; tables?: string[] }
-    if (!parsed?.ts || Date.now() - parsed.ts > UNSUPPORTED_TTL_MS) {
-      return new Set<string>()
-    }
-    return Array.isArray(parsed.tables) ? new Set<string>(parsed.tables.map(String)) : new Set<string>()
-  } catch {
+  const parsed = readJSON<{ ts?: number; tables?: string[] }>(unsupportedStorageKey(hostKey))
+  if (!parsed?.ts || Date.now() - parsed.ts > UNSUPPORTED_TTL_MS) {
     return new Set<string>()
   }
+  return Array.isArray(parsed.tables) ? new Set<string>(parsed.tables.map(String)) : new Set<string>()
 }
 
 function markTableUnsupported(cache: TableSchemaCache, table: string): void {
   cache.unsupportedTables.add(table)
-  try {
-    window.localStorage?.setItem(
-      unsupportedStorageKey(cache.hostKey),
-      JSON.stringify({ ts: Date.now(), tables: Array.from(cache.unsupportedTables) })
-    )
-  } catch {
-    // ignore storage errors
-  }
+  writeJSON(unsupportedStorageKey(cache.hostKey), {
+    ts: Date.now(),
+    tables: Array.from(cache.unsupportedTables),
+  })
 }
 
 /**
@@ -136,10 +108,10 @@ async function ensureInfoSchemaCache(hostKey: string): Promise<TableSchemaCache>
     `WHERE table_schema = 'information_schema' ` +
     `AND table_name IN ('cluster_info','region_statistics','process_list','compaction_tasks','procedure_info','flows','build_info','schemata','tables')`
 
-  let { data: res } = await runSafeSql(discoverySql, 8000)
+  let { data: res } = await runInsightSQL(discoverySql, 8000)
   if (!res || res.rows.length === 0) {
     // Single immediate retry in case the frontend just failed over from a dead metasrv peer
-    const retry = await runSafeSql(discoverySql, 8000)
+    const retry = await runInsightSQL(discoverySql, 8000)
     res = retry.data
   }
 
@@ -243,7 +215,7 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
 
     if (want.length > 0) {
       tasks.push(
-        runSafeSql(`SELECT ${want.join(', ')} FROM information_schema.cluster_info`).then(({ data: res }) => {
+        runInsightSQL(`SELECT ${want.join(', ')} FROM information_schema.cluster_info`).then(({ data: res }) => {
           if (!res || res.rows.length === 0) return
           const idx = (c: string) => res.columns.indexOf(c)
           const peerTypeIdx = idx('peer_type')
@@ -347,7 +319,7 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
     }
   } else if (hasTable(cache, 'build_info') && hasCol(schema, 'build_info', 'pkg_version')) {
     tasks.push(
-      runSafeSql(`SELECT pkg_version FROM information_schema.build_info LIMIT 1`).then(({ data: res }) => {
+      runInsightSQL(`SELECT pkg_version FROM information_schema.build_info LIMIT 1`).then(({ data: res }) => {
         if (res?.rows?.[0]?.[0]) data.version = toStr(res.rows[0][0])
       })
     )
@@ -369,7 +341,7 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
     }
 
     tasks.push(
-      runSafeSql(`SELECT ${exprs.join(', ')} FROM information_schema.region_statistics`).then(({ data: res }) => {
+      runInsightSQL(`SELECT ${exprs.join(', ')} FROM information_schema.region_statistics`).then(({ data: res }) => {
         const row = res?.rows?.[0]
         if (!res || !row) return
         const getNum = (alias: string) => {
@@ -393,7 +365,7 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
   // 3. databases & tables count
   if (hasTable(cache, 'schemata')) {
     tasks.push(
-      runSafeSql(
+      runInsightSQL(
         `SELECT COUNT(*) AS cnt FROM information_schema.schemata WHERE schema_name NOT IN ('information_schema','greptime_private','pg_catalog')`
       ).then(({ data: res }) => {
         if (res?.rows?.[0]) data.databases = toNumber(res.rows[0][0])
@@ -402,7 +374,7 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
   }
   if (hasTable(cache, 'tables')) {
     tasks.push(
-      runSafeSql(
+      runInsightSQL(
         `SELECT COUNT(*) AS cnt FROM information_schema.tables WHERE table_schema NOT IN ('information_schema','pg_catalog')`
       ).then(({ data: res }) => {
         if (res?.rows?.[0]) data.tables = toNumber(res.rows[0][0])
@@ -415,7 +387,7 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
     const cols = ['id', 'query', 'elapsed_time', 'client'].filter((c) => hasCol(schema, 'process_list', c))
     if (cols.length > 0) {
       tasks.push(
-        runSafeSql(`SELECT ${cols.join(', ')} FROM information_schema.process_list LIMIT 20`).then(
+        runInsightSQL(`SELECT ${cols.join(', ')} FROM information_schema.process_list LIMIT 20`).then(
           ({ ok, data: res }) => {
             if (!ok) {
               markTableUnsupported(cache, 'process_list')
@@ -444,7 +416,7 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
   // 5. procedure_info
   if (hasTable(cache, 'procedure_info') && hasCol(schema, 'procedure_info', 'status')) {
     tasks.push(
-      runSafeSql(
+      runInsightSQL(
         `SELECT COUNT(*) FROM information_schema.procedure_info WHERE UPPER(status) IN ('RUNNING','RETRYING')`
       ).then(({ ok, data: res }) => {
         if (!ok) {
@@ -459,7 +431,7 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
   // 6. flows
   if (hasTable(cache, 'flows')) {
     tasks.push(
-      runSafeSql(`SELECT COUNT(*) FROM information_schema.flows`).then(({ ok, data: res }) => {
+      runInsightSQL(`SELECT COUNT(*) FROM information_schema.flows`).then(({ ok, data: res }) => {
         if (!ok) {
           markTableUnsupported(cache, 'flows')
           return
@@ -472,7 +444,7 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
   // 7. compaction_tasks (newer GreptimeDB versions)
   if (hasTable(cache, 'compaction_tasks')) {
     tasks.push(
-      runSafeSql(`SELECT COUNT(*) FROM information_schema.compaction_tasks`).then(({ ok, data: res }) => {
+      runInsightSQL(`SELECT COUNT(*) FROM information_schema.compaction_tasks`).then(({ ok, data: res }) => {
         if (!ok) {
           markTableUnsupported(cache, 'compaction_tasks')
           return

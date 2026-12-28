@@ -3,15 +3,11 @@ import type {
   AlertItem,
   BgTaskItem,
   CacheRow,
-  ClusterNodeSummary,
   ClusterScope,
   DetailMetricRow,
   InsightLimits,
   InsightSnapshot,
-  MetasrvData,
   ProtocolPillData,
-  RemoteCompactorData,
-  RoleHotspotSummary,
   StageSegment,
   WatermarkLevel,
   WorkerCell,
@@ -29,366 +25,16 @@ import {
   getLevelHigherWorse,
   maxLevel,
 } from '../spec/watermarks'
-import type { InfoSchemaData, RawClusterNode } from './info-schema-provider'
+import type { InfoSchemaData } from './info-schema-provider'
+import { createEmptyTelemetry, type TelemetryMetrics } from './telemetry'
+import {
+  buildClusterNodes,
+  buildMetasrvAndCompactor,
+  computeRoleHotspot,
+  makeEmptyHotspot,
+} from './cluster-snapshot-builder'
 
-/**
- * Canonical intermediate telemetry bag emitted identically by both
- * DirectMetricsProvider (`/metrics`) and PromQLProvider (Scheme a).
- */
-export interface TelemetryMetrics {
-  /** Fallback Linux process CPU % when cluster_info lacks cpu columns */
-  processCpuPct: number | null
-  processMemBytes: number | null
-  processMemLimitBytes: number | null
-  threadsAlive: number | null
-  threadsIdle: number | null
-
-  // Ingress & F1
-  ingestRowsRate: number | null
-  prwSamplesRate: number | null
-  otlpMetricsRate: number | null
-  otlpLogsRate: number | null
-  otlpTracesRate: number | null
-  logsHttpRate: number | null
-  lokiLogsRate: number | null
-  esDocsRate: number | null
-  influxWriteQps: number | null
-  httpQps: number | null
-  httpP99Ms: number | null
-  grpcQps: number | null
-  grpcP99Ms: number | null
-  mysqlQps: number | null
-  mysqlP99Ms: number | null
-  mysqlConns: number | null
-  pgQps: number | null
-  pgP99Ms: number | null
-  pgConns: number | null
-  httpSqlQps: number | null
-  promqlQps: number | null
-  grpcQueryQps: number | null
-  serversErrorRate: number | null
-  http5xxRate: number | null
-
-  // F2 Admission
-  reqMemInUseBytes: number | null
-  reqMemLimitBytes: number | null
-  reqMemRejectedRate: number | null
-  processListGauge: number | null
-  authFailureRate: number | null
-
-  // F3 PRW Batcher
-  prwPendingRows: number | null
-  prwPendingBatches: number | null
-  prwPendingWorkers: number | null
-  prwFlushP99Ms: number | null
-  prwDroppedRowsRate: number | null
-  prwFlushFailuresRate: number | null
-  hasPrwMetrics: boolean
-
-  // F4 Pipeline & F8 Frontend Cache
-  pipelineCacheHitPct: number | null
-  otlpAuxCacheHitPct: number | null
-  metaCacheHitPct: number | null
-  catalogKvRemoteP99Ms: number | null
-
-  // F5 Operator
-  bulkBytesRate: number | null
-  bulkRowsRate: number | null
-  autoDdlRate: number | null
-  deleteRowsRate: number | null
-  flowMirrorRate: number | null
-  flowMirrorDroppedRate: number | null
-
-  // F6 Query Engine & F7 MergeScan
-  queryStageAvgMs: Record<string, number>
-  queryMemUsageBytes: number | null
-  queryMemRejectedRate: number | null
-  mergeScanRegions: number | null
-  mergeScanErrorsRate: number | null
-  pushdownFallbackErrorsRate: number | null
-  dynFilterRate: number | null
-
-  // D1 Region Server & D2 Engines
-  regionReqQpsByType: Record<string, number>
-  regionReqP99MsByType: Record<string, number>
-  mitoScanQps: number | null
-  mitoScanP99Ms: number | null
-  regionFailRate: number | null
-  metricLogicalRegions: number | null
-  metricPhysicalRegions: number | null
-  mitoRegionCount: number | null
-  metricForbiddenRate: number | null
-
-  // D3 Region Workers
-  workerRegions: Record<string, number>
-  workerWaitP99Ms: Record<string, number>
-  workerWaitAvgMs: Record<string, number>
-  workerInflightBatches: Record<string, number>
-  workerStalling: Record<string, number>
-
-  // D4 Write Path
-  writeStageAvgMs: Record<string, number>
-  mitoWriteRowsRate: number | null
-  writeRejectRate: number | null
-  writeStallRate: number | null
-
-  // D5 WAL
-  walEngine: string
-  walWriteBytesRate: number | null
-  walSyncP99Ms: number | null
-  walFailing: boolean
-
-  // D6 Memtable / Write Buffer
-  writeBufferBytes: number | null
-  activeSeries: number | null
-  fieldBuilders: number | null
-
-  // D7 Flush & D8 Compaction
-  flushInflight: number | null
-  flushBytesRate: number | null
-  flushP99Ms: number | null
-  flushFailureRate: number | null
-  compactionInflight: number | null
-  compactionReadyUnits: number | null
-  compactionMemInUseBytes: number | null
-  compactionMemLimitBytes: number | null
-  compactionFailureRate: number | null
-  compactionMemRejectedRate: number | null
-  compactionInputBytesRate: number | null
-  compactionOutputBytesRate: number | null
-
-  // D9 Scan & D10 Index
-  readStageAvgMs: Record<string, number>
-  readRowsRate: number | null
-  rowGroupsByType: Record<string, number>
-  scanMemBytes: number | null
-  scanRejectedRate: number | null
-  scanExhaustedRate: number | null
-  indexApplyP99MsByType: Record<string, number>
-  indexCreateRowsRate: number | null
-  indexCleanupFailureRate: number | null
-
-  // D11 Cache Matrix
-  cacheHitByType: Record<string, number>
-  cacheMissByType: Record<string, number>
-  cacheBytesByType: Record<string, number>
-  cacheCapacityByType: Record<string, number>
-  totalCacheBytes: number | null
-
-  // D12 Manifest, D13 OpenDAL, D14 GC
-  manifestP99Ms: number | null
-  opendalScheme: string
-  opendalQpsByOp: Record<string, number>
-  opendalBytesByOp: Record<string, number>
-  opendalErrorRate: number | null
-  gcRunsRate: number | null
-  gcDeletedFilesRate: number | null
-  gcErrorRate: number | null
-
-  // Flownode
-  flowTaskCount: number | null
-  flowDirtyWindows: number | null
-  flowBatchQueryP99Ms: number | null
-  flowInRowsRate: number | null
-  flowOutRowsRate: number | null
-  flowErrorRate: number | null
-
-  // Cluster: Metasrv (M1–M5)
-  metaHbConns: number | null
-  metaHbRecvRate: number | null
-  metaHbDroppedRate: number | null
-  metaHandlerP99Ms: number | null
-  metaInactiveRegions: number | null
-  metaMigrationRate: number | null
-  metaMigrationFailRate: number | null
-  metaKvCacheHitPct: number | null
-  metaLeaderCacheLoadP99Ms: number | null
-  metaGcCandidateRegions: number | null
-  metaGcFailedRate: number | null
-  metaBalancerActionsRate: number | null
-
-  // Cluster: Frontend F9/F10, Datanode D15, Remote Compactor
-  f9GrpcQpsByType: Record<string, number>
-  f9MergeScanPollRate: number | null
-  f9GrpcP99Ms: number | null
-  f10HbSendRate: number | null
-  f10HbRecvFailRate: number | null
-  d15LeaseElapsedSec: number | null
-  d15LeaderLeases: number | null
-  d15FollowerLeases: number | null
-  d15ExpiredRegions: number | null
-  compactorRunningJobs: number | null
-  compactorMaxJobs: number | null
-  compactorQueuedJobs: number | null
-  compactorL0InputBytesRate: number | null
-
-  // Cluster: Per-node telemetry keyed by Prometheus pod/instance
-  perNodePromSelector: Record<string, string>
-  perNodeWriteBufferBytes: Record<string, number>
-  perNodeStalling: Record<string, number>
-  perNodeReqMemPct: Record<string, number>
-  perNodeErrorRate: Record<string, number>
-  perNodeMaxWorkerWaitMs: Record<string, number>
-}
-
-export function createEmptyTelemetry(): TelemetryMetrics {
-  return {
-    processCpuPct: null,
-    processMemBytes: null,
-    processMemLimitBytes: null,
-    threadsAlive: null,
-    threadsIdle: null,
-    ingestRowsRate: null,
-    prwSamplesRate: null,
-    otlpMetricsRate: null,
-    otlpLogsRate: null,
-    otlpTracesRate: null,
-    logsHttpRate: null,
-    lokiLogsRate: null,
-    esDocsRate: null,
-    influxWriteQps: null,
-    httpQps: null,
-    httpP99Ms: null,
-    grpcQps: null,
-    grpcP99Ms: null,
-    mysqlQps: null,
-    mysqlP99Ms: null,
-    mysqlConns: null,
-    pgQps: null,
-    pgP99Ms: null,
-    pgConns: null,
-    httpSqlQps: null,
-    promqlQps: null,
-    grpcQueryQps: null,
-    serversErrorRate: null,
-    http5xxRate: null,
-    reqMemInUseBytes: null,
-    reqMemLimitBytes: null,
-    reqMemRejectedRate: null,
-    processListGauge: null,
-    authFailureRate: null,
-    prwPendingRows: null,
-    prwPendingBatches: null,
-    prwPendingWorkers: null,
-    prwFlushP99Ms: null,
-    prwDroppedRowsRate: null,
-    prwFlushFailuresRate: null,
-    hasPrwMetrics: false,
-    pipelineCacheHitPct: null,
-    otlpAuxCacheHitPct: null,
-    metaCacheHitPct: null,
-    catalogKvRemoteP99Ms: null,
-    bulkBytesRate: null,
-    bulkRowsRate: null,
-    autoDdlRate: null,
-    deleteRowsRate: null,
-    flowMirrorRate: null,
-    flowMirrorDroppedRate: null,
-    queryStageAvgMs: {},
-    queryMemUsageBytes: null,
-    queryMemRejectedRate: null,
-    mergeScanRegions: null,
-    mergeScanErrorsRate: null,
-    pushdownFallbackErrorsRate: null,
-    dynFilterRate: null,
-    regionReqQpsByType: {},
-    regionReqP99MsByType: {},
-    mitoScanQps: null,
-    mitoScanP99Ms: null,
-    regionFailRate: null,
-    metricLogicalRegions: null,
-    metricPhysicalRegions: null,
-    mitoRegionCount: null,
-    metricForbiddenRate: null,
-    workerRegions: {},
-    workerWaitP99Ms: {},
-    workerWaitAvgMs: {},
-    workerInflightBatches: {},
-    workerStalling: {},
-    writeStageAvgMs: {},
-    mitoWriteRowsRate: null,
-    writeRejectRate: null,
-    writeStallRate: null,
-    walEngine: 'RaftEngine',
-    walWriteBytesRate: null,
-    walSyncP99Ms: null,
-    walFailing: false,
-    writeBufferBytes: null,
-    activeSeries: null,
-    fieldBuilders: null,
-    flushInflight: null,
-    flushBytesRate: null,
-    flushP99Ms: null,
-    flushFailureRate: null,
-    compactionInflight: null,
-    compactionReadyUnits: null,
-    compactionMemInUseBytes: null,
-    compactionMemLimitBytes: null,
-    compactionFailureRate: null,
-    compactionMemRejectedRate: null,
-    compactionInputBytesRate: null,
-    compactionOutputBytesRate: null,
-    readStageAvgMs: {},
-    readRowsRate: null,
-    rowGroupsByType: {},
-    scanMemBytes: null,
-    scanRejectedRate: null,
-    scanExhaustedRate: null,
-    indexApplyP99MsByType: {},
-    indexCreateRowsRate: null,
-    indexCleanupFailureRate: null,
-    cacheHitByType: {},
-    cacheMissByType: {},
-    cacheBytesByType: {},
-    cacheCapacityByType: {},
-    totalCacheBytes: null,
-    manifestP99Ms: null,
-    opendalScheme: '',
-    opendalQpsByOp: {},
-    opendalBytesByOp: {},
-    opendalErrorRate: null,
-    gcRunsRate: null,
-    gcDeletedFilesRate: null,
-    gcErrorRate: null,
-    flowTaskCount: null,
-    flowDirtyWindows: null,
-    flowBatchQueryP99Ms: null,
-    flowInRowsRate: null,
-    flowOutRowsRate: null,
-    flowErrorRate: null,
-    metaHbConns: null,
-    metaHbRecvRate: null,
-    metaHbDroppedRate: null,
-    metaHandlerP99Ms: null,
-    metaInactiveRegions: null,
-    metaMigrationRate: null,
-    metaMigrationFailRate: null,
-    metaKvCacheHitPct: null,
-    metaLeaderCacheLoadP99Ms: null,
-    metaGcCandidateRegions: null,
-    metaGcFailedRate: null,
-    metaBalancerActionsRate: null,
-    f9GrpcQpsByType: {},
-    f9MergeScanPollRate: null,
-    f9GrpcP99Ms: null,
-    f10HbSendRate: null,
-    f10HbRecvFailRate: null,
-    d15LeaseElapsedSec: null,
-    d15LeaderLeases: null,
-    d15FollowerLeases: null,
-    d15ExpiredRegions: null,
-    compactorRunningJobs: null,
-    compactorMaxJobs: null,
-    compactorQueuedJobs: null,
-    compactorL0InputBytesRate: null,
-    perNodePromSelector: {},
-    perNodeWriteBufferBytes: {},
-    perNodeStalling: {},
-    perNodeReqMemPct: {},
-    perNodeErrorRate: {},
-    perNodeMaxWorkerWaitMs: {},
-  }
-}
+export { createEmptyTelemetry, type TelemetryMetrics }
 
 function sumDefined(...vals: Array<number | null | undefined>): number | null {
   let sum = 0
@@ -429,8 +75,12 @@ function buildStages(
     }
   })
   const explicitTotal = raw.total
-  const totalAvgMs =
-    explicitTotal !== undefined && Number.isFinite(explicitTotal) ? explicitTotal : stages.length > 0 ? sum : null
+  let totalAvgMs: number | null = null
+  if (explicitTotal !== undefined && Number.isFinite(explicitTotal)) {
+    totalAvgMs = explicitTotal
+  } else if (stages.length > 0) {
+    totalAvgMs = sum
+  }
   return { stages, totalAvgMs }
 }
 
@@ -475,277 +125,108 @@ const CACHE_LABEL_MAP: Record<string, string> = {
   range_result: 'range',
 }
 
-function parseHumanDurationToSec(raw: string): number | null {
-  if (!raw || !raw.trim()) return null
-  let totalSec = 0
-  let matched = false
-  const regex = /(\d+(?:\.\d+)?)\s*(days?|d|hours?|h|mins?|m(?!s)|secs?|s|ms)/gi
-  let m: RegExpExecArray | null = regex.exec(raw)
-  while (m !== null) {
-    const val = Number(m[1])
-    const unit = m[2].toLowerCase()
-    if (Number.isFinite(val)) {
-      matched = true
-      if (unit === 'ms') totalSec += val / 1000
-      else if (unit.startsWith('s')) totalSec += val
-      else if (unit.startsWith('m')) totalSec += val * 60
-      else if (unit.startsWith('h')) totalSec += val * 3600
-      else if (unit.startsWith('d')) totalSec += val * 86400
-    }
-    m = regex.exec(raw)
-  }
-  return matched ? totalSec : null
+function levelByActivity(active: boolean, activeLevel: WatermarkLevel = 2): WatermarkLevel {
+  return active ? activeLevel : 0
 }
 
-function hostWithoutPort(addr: string): string {
-  const trimmed = addr.trim()
-  if (!trimmed) return ''
-  // IPv6 bracketed address [::1]:4000
-  if (trimmed.startsWith('[')) {
-    const end = trimmed.indexOf(']')
-    return end > 0 ? trimmed.slice(1, end) : trimmed
-  }
-  const colonIdx = trimmed.lastIndexOf(':')
-  return colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed
+function levelByErrorOrActivity(
+  errRate: number | null | undefined,
+  errLevel: WatermarkLevel,
+  active: boolean,
+  activeLevel: WatermarkLevel = 2
+): WatermarkLevel {
+  if (errRate && errRate > 0) return errLevel
+  return active ? activeLevel : 0
 }
 
-function findNodeMetric<T>(node: RawClusterNode, map: Record<string, T>): { key: string; value: T } | null {
-  const keys = Object.keys(map)
-  if (keys.length === 0) return null
-
-  const host = node.hostname.trim().toLowerCase()
-  const addr = node.addr.trim().toLowerCase()
-  const addrHost = hostWithoutPort(addr)
-
-  // 1. Exact match against hostname or peer_addr
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i]
-    const kl = k.toLowerCase()
-    if ((host && kl === host) || (addr && kl === addr)) {
-      return { key: k, value: map[k] }
-    }
-  }
-  // 2. Hostname or IP prefix match (ports often differ: peer_addr 4001 vs metrics 4000)
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i]
-    const kl = k.toLowerCase()
-    const kHost = hostWithoutPort(kl)
-    if ((host && kHost === host) || (addrHost && kHost === addrHost)) {
-      return { key: k, value: map[k] }
-    }
-  }
-  // 3. Substring match for K8s FQDN vs short pod name
-  if (host && host.length >= 3) {
-    for (let i = 0; i < keys.length; i += 1) {
-      const k = keys[i]
-      const kl = k.toLowerCase()
-      if (kl.startsWith(`${host}.`) || kl.startsWith(`${host}:`) || host.startsWith(`${kl}.`)) {
-        return { key: k, value: map[k] }
-      }
-    }
-  }
-  return null
+function computeProtocolLevel(
+  errRate: number | null,
+  qps: number | null,
+  conns?: number | null,
+  errCrit = false
+): WatermarkLevel {
+  if (errRate && errRate > 0) return errCrit ? 5 : getErrorLevel(errRate, 1)
+  if (qps && qps > 0) return 2
+  if (conns && conns > 0) return 1
+  return 0
 }
 
-function makeEmptyHotspot(): RoleHotspotSummary {
-  return {
-    worstNodeId: null,
-    worstLevel: 0,
-    worstReason: '',
-    avgCpuPct: null,
-    maxCpuPct: null,
-    avgMemPct: null,
-    maxMemPct: null,
-    affectedNodes: 0,
-  }
+function computeF3Level(
+  droppedRate: number | null,
+  failuresRate: number | null,
+  pendingRows: number | null
+): WatermarkLevel {
+  if ((droppedRate && droppedRate > 0) || (failuresRate && failuresRate > 0)) return 5
+  if (pendingRows && pendingRows > 100_000) return 3
+  return levelByActivity(pendingRows !== null && pendingRows > 0, 2)
 }
 
-function computeRoleHotspot(nodes: ClusterNodeSummary[]): RoleHotspotSummary {
-  if (nodes.length === 0) return makeEmptyHotspot()
-
-  let worst = nodes[0]
-  let cpuSum = 0
-  let cpuCount = 0
-  let maxCpu: number | null = null
-  let memSum = 0
-  let memCount = 0
-  let maxMem: number | null = null
-  let affectedNodes = 0
-
-  const scoreOf = (n: ClusterNodeSummary) =>
-    n.level * 1_000_000 +
-    n.stallingCount * 10_000 +
-    (n.writeBufferPct ?? 0) * 100 +
-    (n.reqMemPct ?? 0) * 100 +
-    (n.cpuPct ?? 0) * 10 +
-    (n.memPct ?? 0)
-
-  nodes.forEach((n) => {
-    if (scoreOf(n) > scoreOf(worst)) {
-      worst = n
-    }
-    if (n.level >= 3) affectedNodes += 1
-    if (n.cpuPct !== null) {
-      cpuSum += n.cpuPct
-      cpuCount += 1
-      maxCpu = maxCpu === null ? n.cpuPct : Math.max(maxCpu, n.cpuPct)
-    }
-    if (n.memPct !== null) {
-      memSum += n.memPct
-      memCount += 1
-      maxMem = maxMem === null ? n.memPct : Math.max(maxMem, n.memPct)
-    }
-  })
-
-  return {
-    worstNodeId: worst.id,
-    worstLevel: worst.level,
-    worstReason: worst.worstReason,
-    avgCpuPct: cpuCount > 0 ? cpuSum / cpuCount : null,
-    maxCpuPct: maxCpu,
-    avgMemPct: memCount > 0 ? memSum / memCount : null,
-    maxMemPct: maxMem,
-    affectedNodes,
-  }
+function computeF7Level(
+  mergeScanErrors: number | null,
+  fallbackErrors: number | null,
+  mergeScanRegions: number | null
+): WatermarkLevel {
+  if (mergeScanErrors && mergeScanErrors > 0) return 5
+  if (fallbackErrors && fallbackErrors > 0) return 3
+  return levelByActivity(Boolean(mergeScanRegions && mergeScanRegions > 0), 2)
 }
 
-function buildClusterNodes(
-  rawNodes: RawClusterNode[],
-  t: TelemetryMetrics,
-  wbLimitBytes: number | null
-): ClusterNodeSummary[] {
-  if (rawNodes.length === 0) return []
+function computeWorkerLevel(stall: boolean, waitP99: number | null, regs: number | null): WatermarkLevel {
+  if (stall) return 5
+  if (waitP99 !== null) {
+    return getLatencyLevel(waitP99, { normal: 4, warn: 15, high: 35, critical: 80 })
+  }
+  return levelByActivity(Boolean(regs && regs > 0), 1)
+}
 
-  // Count duplicate hostnames so local multi-node clusters get unique node IDs
-  const hostCounts = new Map<string, number>()
-  rawNodes.forEach((n) => {
-    const h = n.hostname.trim()
-    if (h) hostCounts.set(h, (hostCounts.get(h) || 0) + 1)
-  })
+function computeD4Level(
+  writeRejectRate: number | null,
+  stallingCount: number,
+  writeStallRate: number | null,
+  totalAvgMs: number | null
+): WatermarkLevel {
+  if (writeRejectRate && writeRejectRate > 0) return 5
+  if (stallingCount > 0 || (writeStallRate && writeStallRate > 0)) return 4
+  return getLatencyLevel(totalAvgMs, { normal: 3, warn: 10, high: 30, critical: 80 })
+}
 
-  return rawNodes.map((n, idx) => {
-    const roleShort =
-      n.role === 'FRONTEND'
-        ? 'fe'
-        : n.role === 'DATANODE'
-        ? 'dn'
-        : n.role === 'METASRV'
-        ? 'ms'
-        : n.role === 'FLOWNODE'
-        ? 'fl'
-        : 'node'
+function computeD4AlertLabel(
+  writeRejectRate: number | null,
+  stallingCount: number,
+  writeStallRate: number | null,
+  totalAvgMs: number | null
+): string {
+  if (writeRejectRate && writeRejectRate > 0) return `D4 Write reject ${formatRate(writeRejectRate)}`
+  if (stallingCount > 0 || (writeStallRate && writeStallRate > 0)) return 'D4 Write stall'
+  return `D4 Write avg ${formatDurationMs(totalAvgMs)}`
+}
 
-    const baseHost = n.hostname.trim()
-    let id = baseHost || n.addr || `${roleShort}-${n.peerId ?? idx}`
-    if (baseHost && (hostCounts.get(baseHost) || 0) > 1) {
-      id = n.addr || `${roleShort}-${n.peerId ?? idx}`
-    }
+function computeFlushLevel(failureRate: number | null, inflight: number | null): WatermarkLevel {
+  if (failureRate && failureRate > 0) return 5
+  if (inflight && inflight > 4) return 3
+  return levelByActivity(Boolean(inflight && inflight > 0), 2)
+}
 
-    const cpuPct =
-      n.cpuUsedMillicores !== null && n.cpuTotalMillicores && n.cpuTotalMillicores > 0
-        ? Math.min(100, (n.cpuUsedMillicores / n.cpuTotalMillicores) * 100)
-        : null
-    const memPct =
-      n.memUsedBytes !== null && n.memTotalBytes && n.memTotalBytes > 0
-        ? Math.min(100, (n.memUsedBytes / n.memTotalBytes) * 100)
-        : null
+function computeD15Level(
+  expiredRegions: number | null,
+  leaseElapsedSec: number | null,
+  leaderLeases: number | null
+): WatermarkLevel {
+  if (expiredRegions && expiredRegions > 0) return 5
+  if (leaseElapsedSec !== null && leaseElapsedSec > 15) return 5
+  if (leaseElapsedSec !== null && leaseElapsedSec > 8) return 3
+  return levelByActivity(leaseElapsedSec !== null || (leaderLeases ?? 0) > 0, 2)
+}
 
-    const wbMatch = n.role === 'DATANODE' ? findNodeMetric(n, t.perNodeWriteBufferBytes) : null
-    const stallMatch = n.role === 'DATANODE' ? findNodeMetric(n, t.perNodeStalling) : null
-    const waitMatch = n.role === 'DATANODE' ? findNodeMetric(n, t.perNodeMaxWorkerWaitMs) : null
-    const reqMemMatch = n.role === 'FRONTEND' ? findNodeMetric(n, t.perNodeReqMemPct) : null
-    const errMatch = findNodeMetric(n, t.perNodeErrorRate)
+function computeD15SubLabel(expiredRegions: number | null, leaseElapsedSec: number | null): string {
+  if (expiredRegions && expiredRegions > 0) return `exp ${expiredRegions}`
+  if (leaseElapsedSec !== null) return `${leaseElapsedSec.toFixed(1)}s`
+  return 'ok'
+}
 
-    const selectorMatch = findNodeMetric(n, t.perNodePromSelector)
-    const matchedPromKey =
-      wbMatch?.key || stallMatch?.key || waitMatch?.key || reqMemMatch?.key || errMatch?.key || selectorMatch?.key || ''
-    const promMatch =
-      selectorMatch?.value ||
-      (matchedPromKey && t.perNodePromSelector[matchedPromKey]) ||
-      matchedPromKey ||
-      baseHost ||
-      hostWithoutPort(n.addr) ||
-      n.addr
-
-    const writeBufferBytes = wbMatch?.value ?? null
-    const writeBufferPct =
-      writeBufferBytes !== null && wbLimitBytes && wbLimitBytes > 0
-        ? Math.min(100, (writeBufferBytes / wbLimitBytes) * 100)
-        : null
-    const stallingCount = stallMatch?.value ? Math.round(stallMatch.value) : 0
-    const reqMemPct = reqMemMatch?.value ?? null
-    const errorRate = errMatch?.value ?? null
-    const workerWaitMs = waitMatch?.value ?? null
-
-    // Anti-averaging node health level + primary cause label
-    const candidates: Array<{ level: WatermarkLevel; reason: string }> = []
-    // Detect stale/offline nodes whose last heartbeat (`active_time`) exceeded threshold.
-    // Datanode/Flownode heartbeat every ~3s; Frontend heartbeats every ~18s.
-    const activeSec = parseHumanDurationToSec(n.activeTime)
-    const staleThresholdSec = n.role === 'FRONTEND' ? 55 : n.role === 'DATANODE' || n.role === 'FLOWNODE' ? 20 : null
-    if (activeSec !== null && staleThresholdSec !== null && activeSec > staleThresholdSec) {
-      candidates.push({ level: 5, reason: `Offline (${n.activeTime.trim()})` })
-    }
-    if (stallingCount > 0) {
-      candidates.push({ level: 5, reason: `Stall ${stallingCount}` })
-    }
-    if (errorRate !== null && errorRate > 0) {
-      candidates.push({ level: getErrorLevel(errorRate, 1), reason: `Err ${formatRate(errorRate)}` })
-    }
-    if (writeBufferPct !== null) {
-      candidates.push({ level: getLevelHigherWorse(writeBufferPct), reason: `WB ${writeBufferPct.toFixed(0)}%` })
-    }
-    if (reqMemPct !== null) {
-      candidates.push({ level: getLevelHigherWorse(reqMemPct), reason: `ReqMem ${reqMemPct.toFixed(0)}%` })
-    }
-    if (workerWaitMs !== null && workerWaitMs > 0) {
-      candidates.push({
-        level: getLatencyLevel(workerWaitMs, { normal: 4, warn: 15, high: 35, critical: 80 }),
-        reason: `Wait ${formatDurationMs(workerWaitMs)}`,
-      })
-    }
-    if (cpuPct !== null) {
-      candidates.push({ level: getLevelHigherWorse(cpuPct), reason: `CPU ${cpuPct.toFixed(0)}%` })
-    }
-    if (memPct !== null) {
-      candidates.push({ level: getLevelHigherWorse(memPct), reason: `Mem ${memPct.toFixed(0)}%` })
-    }
-
-    let level: WatermarkLevel = 1
-    let worstReason = 'Healthy'
-    if (candidates.length > 0) {
-      candidates.sort((a, b) => b.level - a.level)
-      level = candidates[0].level === 0 ? 1 : candidates[0].level
-      worstReason = candidates[0].reason
-    }
-
-    return {
-      id,
-      peerId: n.peerId,
-      role: n.role,
-      hostname: n.hostname,
-      addr: n.addr,
-      promMatch,
-      version: n.version,
-      uptime: n.uptime,
-      activeTime: n.activeTime,
-      isLeader: n.isLeader,
-      cpuPct,
-      memUsedBytes: n.memUsedBytes,
-      memTotalBytes: n.memTotalBytes,
-      memPct,
-      leaderRegions: n.leaderRegions,
-      followerRegions: n.followerRegions,
-      workloads: n.workloads,
-      writeBufferBytes,
-      writeBufferPct,
-      reqMemPct,
-      stallingCount,
-      errorRate,
-      level,
-      worstReason,
-    }
-  })
+function computeMaxNumber(acc: number | null, next: number | null): number | null {
+  if (next === null) return acc
+  return acc === null ? next : Math.max(acc, next)
 }
 
 export function buildInsightSnapshot(params: {
@@ -830,7 +311,10 @@ export function buildInsightSnapshot(params: {
   ]
 
   const isLiveMetrics = (activeSource === 'metrics' && !isSamplingRates) || activeSource === 'promql'
-  const zeroIfLive = (v: number | null): number | null => (v !== null ? v : isLiveMetrics ? 0 : null)
+  const zeroIfLive = (v: number | null): number | null => {
+    if (v !== null) return v
+    return isLiveMetrics ? 0 : null
+  }
 
   // ==================== 2. INGRESS & FRONTEND ====================
   const otlpRows = sumDefined(t.otlpMetricsRate, t.otlpLogsRate, t.otlpTracesRate)
@@ -865,14 +349,14 @@ export function buildInsightSnapshot(params: {
       name: 'HTTP',
       qps: t.httpQps,
       p99Ms: t.httpP99Ms,
-      level: t.http5xxRate && t.http5xxRate > 0 ? getErrorLevel(t.http5xxRate, 1) : t.httpQps && t.httpQps > 0 ? 2 : 0,
+      level: computeProtocolLevel(t.http5xxRate, t.httpQps),
     },
     {
       key: 'grpc',
       name: 'gRPC',
       qps: t.grpcQps,
       p99Ms: t.grpcP99Ms,
-      level: t.grpcQps && t.grpcQps > 0 ? 2 : 0,
+      level: levelByActivity(Boolean(t.grpcQps && t.grpcQps > 0)),
     },
     {
       key: 'mysql',
@@ -880,7 +364,7 @@ export function buildInsightSnapshot(params: {
       qps: t.mysqlQps,
       p99Ms: t.mysqlP99Ms,
       connections: t.mysqlConns,
-      level: t.mysqlQps && t.mysqlQps > 0 ? 2 : t.mysqlConns && t.mysqlConns > 0 ? 1 : 0,
+      level: computeProtocolLevel(null, t.mysqlQps, t.mysqlConns),
     },
     {
       key: 'pg',
@@ -888,21 +372,21 @@ export function buildInsightSnapshot(params: {
       qps: t.pgQps,
       p99Ms: t.pgP99Ms,
       connections: t.pgConns,
-      level: t.pgQps && t.pgQps > 0 ? 2 : t.pgConns && t.pgConns > 0 ? 1 : 0,
+      level: computeProtocolLevel(null, t.pgQps, t.pgConns),
     },
     {
       key: 'prw',
       name: 'PRW',
       qps: t.prwSamplesRate,
       p99Ms: t.prwFlushP99Ms,
-      level: t.prwDroppedRowsRate && t.prwDroppedRowsRate > 0 ? 5 : t.prwSamplesRate && t.prwSamplesRate > 0 ? 2 : 0,
+      level: computeProtocolLevel(t.prwDroppedRowsRate, t.prwSamplesRate, null, true),
     },
     {
       key: 'otlp',
       name: 'OTLP',
       qps: otlpRows,
       p99Ms: null,
-      level: otlpRows && otlpRows > 0 ? 2 : 0,
+      level: levelByActivity(Boolean(otlpRows && otlpRows > 0)),
     },
   ]
   const f1Level = errorLevel
@@ -948,14 +432,7 @@ export function buildInsightSnapshot(params: {
   ]
 
   // F3 PRW Batcher
-  const f3Level: WatermarkLevel =
-    (t.prwDroppedRowsRate && t.prwDroppedRowsRate > 0) || (t.prwFlushFailuresRate && t.prwFlushFailuresRate > 0)
-      ? 5
-      : t.prwPendingRows && t.prwPendingRows > 100_000
-      ? 3
-      : t.prwPendingRows !== null && t.prwPendingRows > 0
-      ? 2
-      : 0
+  const f3Level = computeF3Level(t.prwDroppedRowsRate, t.prwFlushFailuresRate, t.prwPendingRows)
   if (f3Level >= 3) pushAlert(f3Level, 'card-F3', 'F3', `F3 PRW batcher`)
   details.F3 = [
     { label: 'Pending Rows', value: formatCompactNumber(t.prwPendingRows) },
@@ -971,7 +448,9 @@ export function buildInsightSnapshot(params: {
 
   // F4 Pipeline ETL
   const f4Level: WatermarkLevel =
-    t.pipelineCacheHitPct !== null ? getLevelHigherBetter(t.pipelineCacheHitPct) : logsDocs && logsDocs > 0 ? 2 : 0
+    t.pipelineCacheHitPct !== null
+      ? getLevelHigherBetter(t.pipelineCacheHitPct)
+      : levelByActivity(Boolean(logsDocs && logsDocs > 0))
   if (f4Level >= 3) pushAlert(f4Level, 'card-F4', 'F4', `F4 Pipeline cache ${formatPercent(t.pipelineCacheHitPct, 0)}`)
   details.F4 = [
     { label: 'Logs Ingestion (HTTP / Loki / ES)', value: formatRate(logsDocs, ' docs/s') },
@@ -979,8 +458,7 @@ export function buildInsightSnapshot(params: {
   ]
 
   // F5 Operator
-  const f5Level: WatermarkLevel =
-    t.flowMirrorDroppedRate && t.flowMirrorDroppedRate > 0 ? 3 : totalWriteRows && totalWriteRows > 0 ? 2 : 0
+  const f5Level = levelByErrorOrActivity(t.flowMirrorDroppedRate, 3, Boolean(totalWriteRows && totalWriteRows > 0))
   if (f5Level >= 3) pushAlert(f5Level, 'card-F5', 'F5', `F5 Flow mirror drop ${formatRate(t.flowMirrorDroppedRate)}`)
   details.F5 = [
     { label: 'Ingest Rows Rate', value: formatRate(totalWriteRows, ' rows/s') },
@@ -1027,14 +505,7 @@ export function buildInsightSnapshot(params: {
   ]
 
   // F7 MergeScan
-  const f7Level: WatermarkLevel =
-    t.mergeScanErrorsRate && t.mergeScanErrorsRate > 0
-      ? 5
-      : t.pushdownFallbackErrorsRate && t.pushdownFallbackErrorsRate > 0
-      ? 3
-      : t.mergeScanRegions && t.mergeScanRegions > 0
-      ? 2
-      : 0
+  const f7Level = computeF7Level(t.mergeScanErrorsRate, t.pushdownFallbackErrorsRate, t.mergeScanRegions)
   if (f7Level >= 3) pushAlert(f7Level, 'card-F7', 'F7', `F7 MergeScan err`)
   details.F7 = [
     { label: 'MergeScan Regions Fan-out', value: formatCompactNumber(t.mergeScanRegions) },
@@ -1088,8 +559,7 @@ export function buildInsightSnapshot(params: {
   ]
 
   const f10RecvFailRate = zeroIfLive(t.f10HbRecvFailRate)
-  const f10Level: WatermarkLevel =
-    f10RecvFailRate && f10RecvFailRate > 0 ? 5 : t.f10HbSendRate && t.f10HbSendRate > 0 ? 2 : 0
+  const f10Level = levelByErrorOrActivity(f10RecvFailRate, 5, Boolean(t.f10HbSendRate && t.f10HbSendRate > 0))
   if (isCluster && f10Level >= 5) {
     pushAlert(5, 'card-F10', 'F10', `F10 FE Heartbeat fail ${formatRate(f10RecvFailRate)}`)
   }
@@ -1127,7 +597,7 @@ export function buildInsightSnapshot(params: {
   const putP99Ms = findP99(/^(put|puts|insert|inserts)$/i)
   const queryRegionP99Ms = findP99(/^(query|scan|get)$/i) ?? t.mitoScanP99Ms
   const regionFailRate = zeroIfLive(t.regionFailRate)
-  const d1Level: WatermarkLevel = regionFailRate && regionFailRate > 0 ? 5 : putQps || queryQps ? 2 : 0
+  const d1Level = levelByErrorOrActivity(regionFailRate, 5, Boolean(putQps || queryQps))
   if (d1Level >= 5) pushAlert(5, 'card-D1', 'D1', `D1 Region Fail ${formatRate(regionFailRate)}`)
   details.D1 = [
     { label: 'Put QPS / P99', value: `${formatRate(putQps)} · ${formatDurationMs(putP99Ms)}` },
@@ -1138,7 +608,7 @@ export function buildInsightSnapshot(params: {
 
   // D2 Engine Layer
   const mitoRegions = t.mitoRegionCount ?? info.totalRegions
-  const d2Level: WatermarkLevel = t.metricForbiddenRate && t.metricForbiddenRate > 0 ? 3 : mitoRegions ? 1 : 0
+  const d2Level = levelByErrorOrActivity(t.metricForbiddenRate, 3, Boolean(mitoRegions), 1)
   if (d2Level >= 3) pushAlert(d2Level, 'card-D2', 'D2', `D2 Metric forbidden ${formatRate(t.metricForbiddenRate)}`)
   details.D2 = [
     { label: 'Mito2 Regions', value: formatCompactNumber(mitoRegions) },
@@ -1173,13 +643,7 @@ export function buildInsightSnapshot(params: {
       totalInflightBatches = (totalInflightBatches ?? 0) + inflight
     }
     if (stall) stallingCount += 1
-    const lvl: WatermarkLevel = stall
-      ? 5
-      : waitP99 !== null
-      ? getLatencyLevel(waitP99, { normal: 4, warn: 15, high: 35, critical: 80 })
-      : regs && regs > 0
-      ? 1
-      : 0
+    const lvl = computeWorkerLevel(stall, waitP99, regs)
     return {
       worker: wk,
       waitP99Ms: waitP99,
@@ -1191,8 +655,12 @@ export function buildInsightSnapshot(params: {
     }
   })
 
-  const d3Level: WatermarkLevel =
-    stallingCount > 0 ? 5 : workers.length > 0 ? maxLevel(...workers.map((w) => w.level)) : 0
+  let d3Level: WatermarkLevel = 0
+  if (stallingCount > 0) {
+    d3Level = 5
+  } else if (workers.length > 0) {
+    d3Level = maxLevel(...workers.map((w) => w.level))
+  }
   if (d3Level >= 3) {
     pushAlert(
       d3Level,
@@ -1215,22 +683,13 @@ export function buildInsightSnapshot(params: {
 
   // D4 Write Path
   const wWaterfall = buildStages(t.writeStageAvgMs, WRITE_STAGE_ORDER)
-  const d4Level: WatermarkLevel =
-    t.writeRejectRate && t.writeRejectRate > 0
-      ? 5
-      : stallingCount > 0 || (t.writeStallRate && t.writeStallRate > 0)
-      ? 4
-      : getLatencyLevel(wWaterfall.totalAvgMs, { normal: 3, warn: 10, high: 30, critical: 80 })
+  const d4Level = computeD4Level(t.writeRejectRate, stallingCount, t.writeStallRate, wWaterfall.totalAvgMs)
   if (d4Level >= 3) {
     pushAlert(
       d4Level,
       'card-D4',
       'D4',
-      t.writeRejectRate && t.writeRejectRate > 0
-        ? `D4 Write reject ${formatRate(t.writeRejectRate)}`
-        : stallingCount > 0 || (t.writeStallRate && t.writeStallRate > 0)
-        ? `D4 Write stall`
-        : `D4 Write avg ${formatDurationMs(wWaterfall.totalAvgMs)}`
+      computeD4AlertLabel(t.writeRejectRate, stallingCount, t.writeStallRate, wWaterfall.totalAvgMs)
     )
   }
   details.D4 = [
@@ -1268,15 +727,11 @@ export function buildInsightSnapshot(params: {
       : null
   const maxNodeWbPct =
     isCluster && !scope.pinnedDatanode
-      ? datanodes.reduce<number | null>(
-          (acc, n) =>
-            n.writeBufferPct !== null ? (acc === null ? n.writeBufferPct : Math.max(acc, n.writeBufferPct)) : acc,
-          null
-        )
+      ? datanodes.reduce<number | null>((acc, n) => computeMaxNumber(acc, n.writeBufferPct), null)
       : null
   const wbPct = maxNodeWbPct !== null ? Math.max(maxNodeWbPct, aggWbPct ?? 0) : aggWbPct
   const d6Level: WatermarkLevel =
-    wbPct !== null ? getLevelHigherWorse(wbPct) : t.writeBufferBytes && t.writeBufferBytes > 0 ? 2 : 0
+    wbPct !== null ? getLevelHigherWorse(wbPct) : levelByActivity(Boolean(t.writeBufferBytes && t.writeBufferBytes > 0))
   if (d6Level >= 3) pushAlert(d6Level, 'card-D6', 'D6', `D6 Write Buffer ${formatPercent(wbPct, 0)}`)
   details.D6 = [
     {
@@ -1415,10 +870,10 @@ export function buildInsightSnapshot(params: {
     const isResultCache = /_result$/.test(type)
     // Avoid false alarms on cold-start or ultra-low traffic (< 2 lookups/s);
     // cache hit degradation caps at L4 (warning) rather than L5 (critical error).
-    let lvl: WatermarkLevel = bytes && bytes > 0 ? 1 : 0
+    let lvl: WatermarkLevel = levelByActivity(Boolean(bytes && bytes > 0), 1)
     if (hitRatePct !== null) {
       if (isResultCache || total < 2) {
-        lvl = hitRatePct >= 80 ? 2 : bytes && bytes > 0 ? 1 : 0
+        lvl = hitRatePct >= 80 ? 2 : levelByActivity(Boolean(bytes && bytes > 0), 1)
       } else {
         const rawLvl = getLevelHigherBetter(hitRatePct, { low: 95, normal: 85, warn: 70, high: 50 })
         lvl = rawLvl === 5 ? 4 : rawLvl
@@ -1445,14 +900,7 @@ export function buildInsightSnapshot(params: {
   }))
 
   // Background Tasks: D7, D8, D12, D14, D16
-  const flushLvl: WatermarkLevel =
-    t.flushFailureRate && t.flushFailureRate > 0
-      ? 5
-      : t.flushInflight && t.flushInflight > 4
-      ? 3
-      : t.flushInflight && t.flushInflight > 0
-      ? 2
-      : 0
+  const flushLvl = computeFlushLevel(t.flushFailureRate, t.flushInflight)
   if (flushLvl >= 3) {
     pushAlert(
       flushLvl,
@@ -1472,13 +920,16 @@ export function buildInsightSnapshot(params: {
     (t.compactionFailureRate && t.compactionFailureRate > 0) ||
     (t.compactionMemRejectedRate && t.compactionMemRejectedRate > 0)
       ? 5
-      : maxLevel(getLevelHigherWorse(compMemPct), t.compactionInflight && t.compactionInflight > 0 ? 2 : 0)
+      : maxLevel(
+          getLevelHigherWorse(compMemPct),
+          levelByActivity(Boolean(t.compactionInflight && t.compactionInflight > 0))
+        )
   if (compactLvl >= 3) pushAlert(compactLvl, 'card-D8', 'D8', `D8 Compaction ${formatPercent(compMemPct, 0)}`)
 
   const manifestLvl = getLatencyLevel(t.manifestP99Ms, { normal: 10, warn: 50, high: 150, critical: 400 })
   if (manifestLvl >= 3)
     pushAlert(manifestLvl, 'card-D12', 'D12', `D12 Manifest P99 ${formatDurationMs(t.manifestP99Ms)}`)
-  const gcLvl: WatermarkLevel = t.gcErrorRate && t.gcErrorRate > 0 ? 5 : t.gcRunsRate && t.gcRunsRate > 0 ? 2 : 0
+  const gcLvl = levelByErrorOrActivity(t.gcErrorRate, 5, Boolean(t.gcRunsRate && t.gcRunsRate > 0))
   if (gcLvl >= 3) pushAlert(gcLvl, 'card-D14', 'D14', `D14 GC err ${formatRate(t.gcErrorRate)}`)
 
   const bgTasks: BgTaskItem[] = [
@@ -1526,26 +977,12 @@ export function buildInsightSnapshot(params: {
 
   // D15 Region Leases (Cluster-only)
   const d15ExpiredRegions = zeroIfLive(t.d15ExpiredRegions)
-  const d15Level: WatermarkLevel =
-    d15ExpiredRegions && d15ExpiredRegions > 0
-      ? 5
-      : t.d15LeaseElapsedSec !== null && t.d15LeaseElapsedSec > 15
-      ? 5
-      : t.d15LeaseElapsedSec !== null && t.d15LeaseElapsedSec > 8
-      ? 3
-      : t.d15LeaseElapsedSec !== null || (t.d15LeaderLeases ?? 0) > 0
-      ? 2
-      : 0
+  const d15Level = computeD15Level(d15ExpiredRegions, t.d15LeaseElapsedSec, t.d15LeaderLeases)
   if (isCluster) {
     bgTasks.push({
       id: 'D15',
       name: 'LEASE',
-      subLabel:
-        d15ExpiredRegions && d15ExpiredRegions > 0
-          ? `exp ${d15ExpiredRegions}`
-          : t.d15LeaseElapsedSec !== null
-          ? `${t.d15LeaseElapsedSec.toFixed(1)}s`
-          : 'ok',
+      subLabel: computeD15SubLabel(d15ExpiredRegions, t.d15LeaseElapsedSec),
       inflight: d15ExpiredRegions,
       active: (d15ExpiredRegions ?? 0) > 0,
       level: d15Level,
@@ -1627,7 +1064,7 @@ export function buildInsightSnapshot(params: {
   const opWriteQps = sumOpMap(t.opendalQpsByOp, /write/i)
   const opWriteBytes = sumOpMap(t.opendalBytesByOp, /write/i)
   const opListQps = sumOpMap(t.opendalQpsByOp, /list/i)
-  const d13Level: WatermarkLevel = opendalErrorRate && opendalErrorRate > 0 ? 5 : opReadQps || opWriteQps ? 2 : 0
+  const d13Level = levelByErrorOrActivity(opendalErrorRate, 5, Boolean(opReadQps || opWriteQps))
   if (d13Level >= 5) pushAlert(5, 'card-D13', 'D13', `D13 OpenDAL Error ${formatRate(opendalErrorRate)}`)
   details.D13 = [
     { label: 'Read QPS / Bandwidth', value: `${formatRate(opReadQps)} · ${formatBytesPerSec(opReadBytes)}` },
@@ -1660,212 +1097,21 @@ export function buildInsightSnapshot(params: {
   }
 
   // ==================== 3B. CLUSTER METASRV & REMOTE COMPACTOR ====================
-  const leaderMetaNode = metasrvs.find((n) => n.isLeader)
-  const leaderName = leaderMetaNode?.id || metasrvs[0]?.id || '—'
-  const metaHbDroppedRate = zeroIfLive(t.metaHbDroppedRate)
-  const metaInactiveRegions = zeroIfLive(t.metaInactiveRegions)
-  const metaMigrationRate = zeroIfLive(t.metaMigrationRate)
-  const metaMigrationFailRate = zeroIfLive(t.metaMigrationFailRate)
-  const metaGcFailedRate = zeroIfLive(t.metaGcFailedRate)
-
-  const m1Level: WatermarkLevel = !isCluster
-    ? 0
-    : frontends.length === 0 || datanodes.length === 0
-    ? 3
-    : metasrvs.length > 0
-    ? 2
-    : 1
-  const m2Level: WatermarkLevel =
-    metaHbDroppedRate && metaHbDroppedRate > 0
-      ? 5
-      : maxLevel(
-          getLatencyLevel(t.metaHandlerP99Ms, { normal: 10, warn: 50, high: 150, critical: 400 }),
-          t.metaHbConns && t.metaHbConns > 0 ? 2 : 0
-        )
-  const m3Level: WatermarkLevel =
-    metaMigrationFailRate && metaMigrationFailRate > 0
-      ? 5
-      : metaInactiveRegions && metaInactiveRegions > 5
-      ? 5
-      : metaInactiveRegions && metaInactiveRegions > 0
-      ? 4
-      : metaMigrationRate && metaMigrationRate > 0
-      ? 3
-      : metaInactiveRegions !== null
-      ? 2
-      : 0
-  const rawM4CacheLvl = getLevelHigherBetter(t.metaKvCacheHitPct)
-  const m4Level: WatermarkLevel = maxLevel(
-    rawM4CacheLvl === 5 ? 4 : rawM4CacheLvl,
-    getLatencyLevel(t.metaLeaderCacheLoadP99Ms, { normal: 20, warn: 100, high: 300, critical: 1000 })
-  )
-  const m5Level: WatermarkLevel =
-    metaGcFailedRate && metaGcFailedRate > 0
-      ? 5
-      : (info.activeProcedures ?? 0) > 5
-      ? 3
-      : (info.activeProcedures ?? 0) > 0 || (t.metaBalancerActionsRate ?? 0) > 0
-      ? 2
-      : info.activeProcedures !== null
-      ? 1
-      : 0
-
-  const metasrvLevel: WatermarkLevel = isCluster
-    ? maxLevel(m1Level, m2Level, m3Level, m4Level, m5Level, scope.pinnedMetasrv ? 0 : msHotspot.worstLevel)
-    : 0
-
-  if (isCluster) {
-    if (m1Level >= 3) pushAlert(m1Level, 'card-M1', 'M1', `M1 Topology degraded`)
-    if (m2Level >= 3) pushAlert(m2Level, 'card-M2', 'M2', `M2 Heartbeat ${formatDurationMs(t.metaHandlerP99Ms)}`)
-    if (m3Level >= 3) {
-      pushAlert(
-        m3Level,
-        'card-M3',
-        'M3',
-        metaInactiveRegions && metaInactiveRegions > 0
-          ? `M3 ${metaInactiveRegions} inactive regions`
-          : metaMigrationFailRate && metaMigrationFailRate > 0
-          ? `M3 Region migration fail`
-          : `M3 Region migrating`
-      )
-    }
-    if (m4Level >= 3) pushAlert(m4Level, 'card-M4', 'M4', `M4 KV Cache ${formatPercent(t.metaKvCacheHitPct, 0)}`)
-    if (m5Level >= 3) {
-      pushAlert(
-        m5Level,
-        'card-M5',
-        'M5',
-        metaGcFailedRate && metaGcFailedRate > 0
-          ? `M5 GC fail ${formatRate(metaGcFailedRate)}`
-          : `M5 Procedures ${info.activeProcedures}`
-      )
-    }
-    if (!scope.pinnedMetasrv && msHotspot.worstLevel >= 3 && msHotspot.worstNodeId) {
-      pushAlert(msHotspot.worstLevel, 'card-M1', 'M1', `MS Hotspot ${msHotspot.worstNodeId} · ${msHotspot.worstReason}`)
-    }
-  }
-
-  details.M1 = [
-    { label: 'Metasrv Leader', value: leaderName },
-    { label: 'Frontend Nodes', value: String(frontends.length) },
-    { label: 'Datanode Nodes', value: String(datanodes.length) },
-    { label: 'Metasrv Nodes', value: String(metasrvs.length) },
-    { label: 'Flownode Nodes', value: String(flownodes.length) },
-  ]
-  details.M2 = [
-    { label: 'Heartbeat Connections', value: formatCompactNumber(t.metaHbConns) },
-    { label: 'Heartbeat Recv Rate', value: formatRate(t.metaHbRecvRate) },
-    {
-      label: 'Heartbeat Dropped Rate',
-      value: formatRate(metaHbDroppedRate),
-      level: metaHbDroppedRate && metaHbDroppedRate > 0 ? 5 : 2,
-    },
-    { label: 'Handler Execute P99', value: formatDurationMs(t.metaHandlerP99Ms), level: m2Level },
-  ]
-  details.M3 = [
-    {
-      label: 'Inactive Regions',
-      value: formatCompactNumber(metaInactiveRegions),
-      level: metaInactiveRegions && metaInactiveRegions > 0 ? 4 : 2,
-    },
-    { label: 'Region Migration Rate', value: formatRate(metaMigrationRate) },
-    {
-      label: 'Region Migration Failures',
-      value: formatRate(metaMigrationFailRate),
-      level: metaMigrationFailRate && metaMigrationFailRate > 0 ? 5 : 2,
-    },
-  ]
-  details.M4 = [
-    { label: 'KV Cache Hit Rate', value: formatPercent(t.metaKvCacheHitPct), level: m4Level },
-    { label: 'Leader Cache Load P99', value: formatDurationMs(t.metaLeaderCacheLoadP99Ms) },
-  ]
-  details.M5 = [
-    { label: 'Active Procedures', value: formatCompactNumber(info.activeProcedures) },
-    { label: 'GC Candidate Regions', value: formatCompactNumber(t.metaGcCandidateRegions) },
-    {
-      label: 'GC Failed Regions Rate',
-      value: formatRate(metaGcFailedRate),
-      level: metaGcFailedRate && metaGcFailedRate > 0 ? 5 : 2,
-    },
-    { label: 'Region Balancer Actions', value: formatRate(t.metaBalancerActionsRate) },
-  ]
-
-  const metasrv: MetasrvData = {
-    level: metasrvLevel,
-    leaderName,
-    onlineNodes: clusterNodes.length || info.nodeCount,
-    totalNodes: clusterNodes.length || info.nodeCount,
-    m1: {
-      leaderName,
-      frontendCount: frontends.length,
-      datanodeCount: datanodes.length,
-      metasrvCount: metasrvs.length,
-      flownodeCount: flownodes.length,
-      level: m1Level,
-    },
-    m2: {
-      heartbeatConnections: t.metaHbConns,
-      heartbeatRecvRate: t.metaHbRecvRate,
-      heartbeatDroppedRate: metaHbDroppedRate,
-      handlerP99Ms: t.metaHandlerP99Ms,
-      level: m2Level,
-    },
-    m3: {
-      inactiveRegions: metaInactiveRegions,
-      migrationRate: metaMigrationRate,
-      migrationFailRate: metaMigrationFailRate,
-      level: m3Level,
-    },
-    m4: {
-      kvCacheHitPct: t.metaKvCacheHitPct,
-      leaderCacheLoadP99Ms: t.metaLeaderCacheLoadP99Ms,
-      level: m4Level,
-    },
-    m5: {
-      activeProcedures: info.activeProcedures,
-      gcCandidateRegions: t.metaGcCandidateRegions,
-      gcFailedRate: metaGcFailedRate,
-      balancerActionsRate: t.metaBalancerActionsRate,
-      level: m5Level,
-    },
-  }
-
-  const rcVisible =
-    isCluster && (t.compactorRunningJobs !== null || t.compactorMaxJobs !== null || t.compactorQueuedJobs !== null)
-  const rcUtilPct =
-    t.compactorRunningJobs !== null && t.compactorMaxJobs && t.compactorMaxJobs > 0
-      ? Math.min(100, (t.compactorRunningJobs / t.compactorMaxJobs) * 100)
-      : null
-  const rcLevel: WatermarkLevel = !rcVisible
-    ? 0
-    : (t.compactorQueuedJobs ?? 0) > 10
-    ? 4
-    : rcUtilPct !== null
-    ? getLevelHigherWorse(rcUtilPct)
-    : (t.compactorRunningJobs ?? 0) > 0
-    ? 2
-    : 0
-  const remoteCompactor: RemoteCompactorData = {
-    visible: rcVisible,
-    runningJobs: t.compactorRunningJobs,
-    maxJobs: t.compactorMaxJobs,
-    queuedJobs: t.compactorQueuedJobs,
-    utilizationPct: rcUtilPct,
-    l0InputBytesRate: t.compactorL0InputBytesRate,
-    level: rcLevel,
-  }
-  if (rcVisible && rcLevel >= 3) {
-    pushAlert(rcLevel, 'card-remote_compactor', 'remote_compactor', `Compactor ${formatPercent(rcUtilPct, 0)}`)
-  }
-  details.remote_compactor = [
-    {
-      label: 'Running / Max Jobs',
-      value: `${t.compactorRunningJobs ?? '—'} / ${t.compactorMaxJobs ?? '—'} (${formatPercent(rcUtilPct, 0)})`,
-      level: rcLevel,
-    },
-    { label: 'Queued Jobs', value: formatCompactNumber(t.compactorQueuedJobs) },
-    { label: 'L0 Input Rewrite Throughput', value: formatBytesPerSec(t.compactorL0InputBytesRate) },
-  ]
+  const { metasrv, remoteCompactor } = buildMetasrvAndCompactor({
+    isCluster,
+    t,
+    info,
+    scope,
+    clusterNodes,
+    frontends,
+    datanodes,
+    metasrvs,
+    flownodes,
+    msHotspot,
+    zeroIfLive,
+    pushAlert,
+    details,
+  })
 
   // ==================== 4. STORAGE ====================
   const schemeLower = (t.opendalScheme || '').toLowerCase()
@@ -1914,7 +1160,9 @@ export function buildInsightSnapshot(params: {
       ? Math.min(100, (writeCacheBytes / writeCacheLimitBytes) * 100)
       : null
   const writeCacheLevel: WatermarkLevel =
-    writeCachePct !== null ? getLevelHigherWorse(writeCachePct) : writeCacheBytes && writeCacheBytes > 0 ? 1 : 0
+    writeCachePct !== null
+      ? getLevelHigherWorse(writeCachePct)
+      : levelByActivity(Boolean(writeCacheBytes && writeCacheBytes > 0), 1)
   if (writeCacheLevel >= 3) {
     pushAlert(writeCacheLevel, 'card-storage-wc', 'storage', `Write Cache ${formatPercent(writeCachePct, 0)}`)
   }

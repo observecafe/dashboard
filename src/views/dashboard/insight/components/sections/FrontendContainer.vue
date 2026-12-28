@@ -9,7 +9,7 @@
           :nodes="nodes"
           :pinned-node-id="pinnedNodeId"
           @pin="$emit('pin', $event)"
-          @open-matrix="$emit('open-matrix', $event)"
+          @open-matrix="$emit('openMatrix', $event)"
         />
         <span v-else class="role-badge">{{ $t('insight.section.embedded') }}</span>
       </div>
@@ -421,7 +421,7 @@
   defineEmits<{
     (e: 'select', moduleId: string): void
     (e: 'pin', nodeId: string | null): void
-    (e: 'open-matrix', role: NodeRole): void
+    (e: 'openMatrix', role: NodeRole): void
   }>()
 
   const reqMemLevel = computed(() => getLevelHigherWorse(props.data.f2.reqMemPct))

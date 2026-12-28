@@ -1,8 +1,8 @@
-import axios from 'axios'
+import { fetchInsightDirectMetrics, fetchInsightRunningConfig } from '@/api/insight'
 import type { InsightLimits, TrendPoint } from '../types'
 import { MODULE_SPECS } from '../spec/modules'
 import { MetricsRingBuffer, parsePrometheusText } from './prom-text-parser'
-import { createEmptyTelemetry, type TelemetryMetrics } from './snapshot-builder'
+import { createEmptyTelemetry, type TelemetryMetrics } from './telemetry'
 
 function secToMs(val: number | null): number | null {
   return val !== null && Number.isFinite(val) ? val * 1000 : null
@@ -51,17 +51,7 @@ export class DirectMetricsProvider {
   /** Fetch one `/metrics` snapshot and push into ring buffer. Returns false if endpoint unreachable/404. */
   async sample(): Promise<boolean> {
     try {
-      const res: unknown = await axios.get('/metrics', {
-        suppressErrorToast: true,
-        responseType: 'text',
-        timeout: 8000,
-      })
-      const text =
-        typeof res === 'string'
-          ? res
-          : typeof (res as { data?: unknown })?.data === 'string'
-          ? (res as { data: string }).data
-          : ''
+      const text = await fetchInsightDirectMetrics(8000)
       if (!text || text.trimStart().startsWith('<')) {
         // Guard against SPA HTML fallback returning index.html on 404
         this.available = false
@@ -448,21 +438,11 @@ export function parseRunningConfigLimits(toml: string): Partial<InsightLimits> |
 
 /**
  * Best-effort optional probe of `GET /config` (running TOML) to pre-fill manual
- * reference limits for Q4 a+b without touching GreptimeDB backend code.
+ * reference limits without touching GreptimeDB backend code.
  */
 export async function probeRunningConfigLimits(): Promise<Partial<InsightLimits> | null> {
   try {
-    const res: unknown = await axios.get('/config', {
-      suppressErrorToast: true,
-      responseType: 'text',
-      timeout: 5000,
-    })
-    const toml =
-      typeof res === 'string'
-        ? res
-        : typeof (res as { data?: unknown })?.data === 'string'
-        ? (res as { data: string }).data
-        : ''
+    const toml = await fetchInsightRunningConfig(5000)
     return parseRunningConfigLimits(toml)
   } catch {
     return null

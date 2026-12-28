@@ -1,20 +1,11 @@
-import axios from 'axios'
+import { queryInsightPromInstant, queryInsightPromRange, type InsightPromVectorSample } from '@/api/insight'
 import type { TrendPoint } from '../types'
 import { MODULE_SPECS } from '../spec/modules'
-import { createEmptyTelemetry, type TelemetryMetrics } from './snapshot-builder'
+import { createEmptyTelemetry, type TelemetryMetrics } from './telemetry'
 
-const PROM_BASE = '/v1/prometheus/api/v1'
 const MARKER_LABEL = 'insight_key'
 
-interface PromVectorSample {
-  metric: Record<string, string>
-  value: [number, string]
-}
-
-interface PromMatrixSeries {
-  metric: Record<string, string>
-  values: Array<[number, string]>
-}
+type PromVectorSample = InsightPromVectorSample
 
 export interface PromQLScopeSelectors {
   frontend?: string | null
@@ -31,65 +22,6 @@ export function resetPromQLBatchCache(): void {
 interface MarkedPromItem {
   key: string
   expr: string
-}
-
-async function queryPromInstantStrict(query: string, db: string): Promise<PromVectorSample[]> {
-  const res: any = await axios.get(`${PROM_BASE}/query`, {
-    suppressErrorToast: true,
-    timeout: 6000,
-    params: { query, db },
-  })
-  if (res?.status === 'error' || res?.data?.status === 'error') {
-    throw new Error(res?.error || res?.data?.error || 'PromQL query error')
-  }
-  const result = res?.data?.result ?? res?.result
-  return Array.isArray(result) ? result : []
-}
-
-async function queryPromInstant(query: string, db: string): Promise<PromVectorSample[]> {
-  try {
-    return await queryPromInstantStrict(query, db)
-  } catch {
-    return []
-  }
-}
-
-/**
- * Execute a homogeneous batch of flat scalar PromQL expressions joined via `or`
- * with `label_replace` markers. If any GreptimeDB version rejects the combined
- * `or` plan (e.g. cold metric table schema alignment race), transparently falls
- * back to individual instant queries and caches split mode per `(db, batchId)`.
- */
-async function queryPromMarkedBatch(
-  batchId: string,
-  items: MarkedPromItem[],
-  db: string
-): Promise<Record<string, number>> {
-  if (items.length === 0) return {}
-  const cacheKey = `${db}:${batchId}`
-
-  if (!splitBatchCache.has(cacheKey)) {
-    const joined = items.map((item) => wrapMarker(item.expr, item.key)).join(' or ')
-    try {
-      const samples = await queryPromInstantStrict(joined, db)
-      return mapByMarker(samples)
-    } catch {
-      splitBatchCache.add(cacheKey)
-    }
-  }
-
-  const individual = await runWithConcurrency(
-    items.map((item) => async () => {
-      const samples = await queryPromInstant(item.expr, db)
-      return { key: item.key, val: scalarOf(samples) }
-    }),
-    6
-  )
-  const out: Record<string, number> = {}
-  individual.forEach(({ key, val }) => {
-    if (val !== null) out[key] = val
-  })
-  return out
 }
 
 function scalarOf(samples: PromVectorSample[]): number | null {
@@ -139,6 +71,7 @@ async function runWithConcurrency<T>(tasks: Array<() => Promise<T>>, maxConcurre
     while (nextIndex < tasks.length) {
       const idx = nextIndex
       nextIndex += 1
+      // eslint-disable-next-line no-await-in-loop
       results[idx] = await tasks[idx]()
     }
   }
@@ -150,6 +83,52 @@ async function runWithConcurrency<T>(tasks: Array<() => Promise<T>>, maxConcurre
 
 function wrapMarker(expr: string, key: string): string {
   return `label_replace(${expr}, "${MARKER_LABEL}", "${key}", "", "")`
+}
+
+async function queryPromInstant(query: string, db: string): Promise<PromVectorSample[]> {
+  try {
+    return await queryInsightPromInstant(query, db, 6000)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Execute a homogeneous batch of flat scalar PromQL expressions joined via `or`
+ * with `label_replace` markers. If any GreptimeDB version rejects the combined
+ * `or` plan (e.g. cold metric table schema alignment race), transparently falls
+ * back to individual instant queries and caches split mode per `(db, batchId)`.
+ */
+async function queryPromMarkedBatch(
+  batchId: string,
+  items: MarkedPromItem[],
+  db: string
+): Promise<Record<string, number>> {
+  if (items.length === 0) return {}
+  const cacheKey = `${db}:${batchId}`
+
+  if (!splitBatchCache.has(cacheKey)) {
+    const joined = items.map((item) => wrapMarker(item.expr, item.key)).join(' or ')
+    try {
+      const samples = await queryInsightPromInstant(joined, db, 6000)
+      return mapByMarker(samples)
+    } catch {
+      splitBatchCache.add(cacheKey)
+    }
+  }
+
+  const individual = await runWithConcurrency(
+    items.map((item) => async () => {
+      const samples = await queryPromInstant(item.expr, db)
+      return { key: item.key, val: scalarOf(samples) }
+    }),
+    6
+  )
+  const out: Record<string, number> = {}
+  individual.forEach(({ key, val }) => {
+    if (val !== null) out[key] = val
+  })
+  return out
 }
 
 function escapePromValue(val: string): string {
@@ -194,7 +173,7 @@ function injectNodeSelectorIntoExpr(expr: string, nodeFrag: string): string {
 }
 
 /**
- * Probe candidate databases on the connected GreptimeDB instance (Scheme a)
+ * Probe candidate databases on the connected GreptimeDB instance
  * to discover where GreptimeDB Prometheus metrics are stored.
  */
 export async function probeMetricsDatabase(availableDatabases: string[]): Promise<string | null> {
@@ -227,7 +206,7 @@ export async function probeMetricsDatabase(availableDatabases: string[]): Promis
 }
 
 /**
- * Scheme (a) PromQL provider: fetches batched instant PromQL queries against a
+ * PromQL provider: fetches batched instant PromQL queries against a
  * metrics database on the connected GreptimeDB instance.
  * Supports independent per-role node pinning and per-node heat strip telemetry in cluster mode.
  */
@@ -805,19 +784,8 @@ async function queryPromRange(
   db: string
 ): Promise<TrendPoint[]> {
   try {
-    const res: any = await axios.get(`${PROM_BASE}/query_range`, {
-      suppressErrorToast: true,
-      timeout: 8000,
-      params: {
-        query,
-        start: String(startSec),
-        end: String(endSec),
-        step: String(stepSec),
-        db,
-      },
-    })
-    const result: PromMatrixSeries[] = res?.data?.result ?? res?.result ?? []
-    if (!Array.isArray(result) || result.length === 0) return []
+    const result = await queryInsightPromRange(query, startSec, endSec, stepSec, db, 8000)
+    if (result.length === 0) return []
     const byTs = new Map<number, number>()
     result.forEach((series) => {
       series.values?.forEach(([tsSec, rawVal]) => {

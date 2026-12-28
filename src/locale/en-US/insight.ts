@@ -7,6 +7,7 @@ export default {
   'insight.source.auto': 'Auto',
   'insight.source.metrics': '/metrics (Direct)',
   'insight.source.promql': 'PromQL · {db}',
+  'insight.source.promqlGroup': 'PromQL (Metrics DB)',
   'insight.source.sqlOnly': 'SQL Only',
   'insight.source.samples': '{count} samples',
   'insight.refresh.paused': 'Paused',
@@ -47,8 +48,6 @@ export default {
   'insight.localControl.regions': 'Regions',
   'insight.localControl.rows': 'Total Rows',
   'insight.localControl.standaloneHint': 'Standalone mode · Cluster-only modules hidden',
-  'insight.clusterBanner':
-    'Cluster topology detected ({nodes} nodes). Phase 1 displays aggregate/connected-node telemetry; full multi-node heat strip & Metasrv view is planned for Phase 2.',
   'insight.degradedBanner':
     'Live /metrics endpoint is unreachable and no metrics database is configured. Showing information_schema snapshot only. Select a PromQL metrics database in Source to enable rate and latency telemetry.',
   'insight.samplingHint': 'Sampling first delta...',
@@ -99,6 +98,7 @@ export default {
   'insight.drawer.openMetrics': 'Open in Metrics Query',
   'insight.drawer.openPerses': 'Open Visualization',
   'insight.drawer.noTrend': 'Collecting trend points...',
+  'insight.drawer.activeQueries': 'Active Queries (process_list)',
   'insight.watermark.0': 'Idle',
   'insight.watermark.1': 'Low',
   'insight.watermark.2': 'Healthy',

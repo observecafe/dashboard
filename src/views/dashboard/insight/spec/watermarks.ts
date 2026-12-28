@@ -137,6 +137,13 @@ export function formatRate(n: number | null | undefined, unit = '/s'): string {
   return `${formatCompactNumber(n)}${unit}`
 }
 
+function byteDecimals(val: number, unitIdx: number, compact = false): number {
+  if (unitIdx === 0) return 0
+  if (compact) return val >= 10 ? 0 : 1
+  if (val >= 100) return 0
+  return val >= 10 ? 1 : 2
+}
+
 export function formatBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '—'
   if (bytes === 0) return '0 B'
@@ -147,7 +154,7 @@ export function formatBytes(bytes: number | null | undefined): string {
     val /= 1024
     idx += 1
   }
-  const decimals = idx === 0 ? 0 : val >= 100 ? 0 : val >= 10 ? 1 : 2
+  const decimals = byteDecimals(val, idx)
   return `${bytes < 0 ? '-' : ''}${val.toFixed(decimals)} ${units[idx]}`
 }
 
@@ -161,7 +168,7 @@ export function formatBytesCompact(bytes: number | null | undefined): string {
     val /= 1024
     idx += 1
   }
-  const decimals = idx === 0 ? 0 : val >= 10 ? 0 : 1
+  const decimals = byteDecimals(val, idx, true)
   return `${bytes < 0 ? '-' : ''}${val.toFixed(decimals)}${units[idx]}`
 }
 

@@ -34,12 +34,12 @@
       v-if="hiddenHealthyCount > 0"
       type="button"
       class="heat-pill heat-pill--rest"
-      @click="$emit('open-matrix', role)"
+      @click="$emit('openMatrix', role)"
     >
       {{ $t('insight.cluster.healthyRest', { count: hiddenHealthyCount }) }}
     </button>
 
-    <button v-if="nodes.length > 0" type="button" class="heat-compare-btn" @click="$emit('open-matrix', role)">
+    <button v-if="nodes.length > 0" type="button" class="heat-compare-btn" @click="$emit('openMatrix', role)">
       {{ $t('insight.cluster.compareNodes') }} ↗
     </button>
   </div>
@@ -61,7 +61,7 @@
 
   defineEmits<{
     (e: 'pin', nodeId: string | null): void
-    (e: 'open-matrix', role: NodeRole): void
+    (e: 'openMatrix', role: NodeRole): void
   }>()
 
   const isCompactMode = computed(() => props.nodes.length > COMPACT_THRESHOLD)

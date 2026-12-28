@@ -28,7 +28,7 @@
           >
             <a-option value="auto">{{ $t('insight.source.auto') }} ({{ activeSourceLabel }})</a-option>
             <a-option value="metrics">{{ $t('insight.source.metrics') }}</a-option>
-            <a-optgroup label="PromQL (Scheme a)">
+            <a-optgroup :label="$t('insight.source.promqlGroup')">
               <a-option v-for="db in availableDatabases" :key="db" :value="`promql:${db}`">
                 PromQL · {{ db }}
               </a-option>
@@ -378,7 +378,7 @@
   </div>
 </template>
 
-<script setup lang="ts" name="Insight">
+<script setup lang="ts">
   import { computed, ref, watch } from 'vue'
   import { useI18n } from 'vue-i18n'
   import { useAppStore } from '@/store'
@@ -391,7 +391,7 @@
     getLevelHigherWorse,
     WATERMARK_STYLES,
   } from './spec/watermarks'
-  import { useInsightEngine } from './composables/use-insight-engine'
+  import useInsightEngine from './composables/use-insight-engine'
   import FlowPipe from './components/primitives/FlowPipe.vue'
   import WatermarkBar from './components/primitives/WatermarkBar.vue'
   import WatermarkRing from './components/primitives/WatermarkRing.vue'
@@ -405,6 +405,10 @@
   import MetasrvBar from './components/cluster/MetasrvBar.vue'
   import NodeMatrixDrawer from './components/cluster/NodeMatrixDrawer.vue'
   import RemoteCompactorBar from './components/cluster/RemoteCompactorBar.vue'
+
+  defineOptions({
+    name: 'Insight',
+  })
 
   const { t } = useI18n()
   const appStore = useAppStore()
@@ -579,9 +583,9 @@
   function toggleFullscreen() {
     if (!pageRef.value) return
     if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {})
+      document.exitFullscreen().catch(() => undefined)
     } else {
-      pageRef.value.requestFullscreen?.().catch(() => {})
+      pageRef.value.requestFullscreen?.().catch(() => undefined)
     }
   }
 

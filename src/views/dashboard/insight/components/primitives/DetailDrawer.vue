@@ -80,7 +80,7 @@
 
       <!-- Active queries from process_list when inspecting F2 -->
       <div v-if="moduleId === 'F2' && runningQueries.length > 0" class="drawer-table">
-        <div class="drawer-table__head">Active Queries (process_list)</div>
+        <div class="drawer-table__head">{{ $t('insight.drawer.activeQueries') }}</div>
         <div class="drawer-table__body">
           <div v-for="q in runningQueries" :key="q.id" class="drawer-query-row">
             <div class="drawer-query-row__top tabular">

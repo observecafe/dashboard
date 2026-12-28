@@ -7,6 +7,7 @@ export default {
   'insight.source.auto': '自動',
   'insight.source.metrics': '/metrics 直接取得',
   'insight.source.promql': 'PromQL · {db}',
+  'insight.source.promqlGroup': 'PromQL（メトリクス DB）',
   'insight.source.sqlOnly': 'SQL のみ',
   'insight.source.samples': '{count} サンプル',
   'insight.refresh.paused': '一時停止',
@@ -47,8 +48,6 @@ export default {
   'insight.localControl.regions': 'Region',
   'insight.localControl.rows': '総行数',
   'insight.localControl.standaloneHint': 'スタンドアロンモード・クラスタ専用モジュール非表示',
-  'insight.clusterBanner':
-    'クラスタ構成を検出しました（{nodes} ノード）。フェーズ1では集約テレメトリを表示します。複数ノードのヒートバーはフェーズ2で対応予定です。',
   'insight.degradedBanner':
     '/metrics に接続できずメトリクス DB も未設定のため、information_schema のみ表示しています。データソースから PromQL メトリクス DB を選択してください。',
   'insight.samplingHint': '初回デルタ計測中...',
@@ -99,6 +98,7 @@ export default {
   'insight.drawer.openMetrics': 'Metrics クエリで開く',
   'insight.drawer.openPerses': '可視化を開く',
   'insight.drawer.noTrend': '推移サンプルを収集中...',
+  'insight.drawer.activeQueries': '実行中のクエリ (process_list)',
   'insight.watermark.0': '待機',
   'insight.watermark.1': '低',
   'insight.watermark.2': '正常',

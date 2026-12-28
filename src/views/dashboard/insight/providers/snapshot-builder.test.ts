@@ -383,9 +383,12 @@ describe('buildInsightSnapshot (Cluster multi-node mode)', () => {
 
   it('detects stale/offline nodes from cluster_info active_time and escalates to Critical L5', () => {
     const info = makeClusterInfo()
-    const dn2 = info.nodes.find((n) => n.hostname === 'dn-2')!
+    const dn2 = info.nodes.find((n) => n.hostname === 'dn-2')
+    const fe0 = info.nodes.find((n) => n.hostname === 'fe-0')
+    expect(dn2).toBeDefined()
+    expect(fe0).toBeDefined()
+    if (!dn2 || !fe0) return
     dn2.activeTime = '45s 120ms' // > 20s datanode threshold -> Offline!
-    const fe0 = info.nodes.find((n) => n.hostname === 'fe-0')!
     fe0.activeTime = '17s 500ms' // < 55s frontend threshold -> Still healthy!
 
     const snap = buildInsightSnapshot({
@@ -404,11 +407,11 @@ describe('buildInsightSnapshot (Cluster multi-node mode)', () => {
       isSamplingRates: false,
     })
 
-    const dn2Summary = snap.cluster.datanodes.find((n) => n.id === 'dn-2')!
-    const fe0Summary = snap.cluster.frontends.find((n) => n.id === 'fe-0')!
-    expect(dn2Summary.level).toBe(5)
-    expect(dn2Summary.worstReason).toContain('Offline')
-    expect(fe0Summary.level).toBeLessThan(3)
+    const dn2Summary = snap.cluster.datanodes.find((n) => n.id === 'dn-2')
+    const fe0Summary = snap.cluster.frontends.find((n) => n.id === 'fe-0')
+    expect(dn2Summary?.level).toBe(5)
+    expect(dn2Summary?.worstReason).toContain('Offline')
+    expect(fe0Summary?.level).toBeLessThan(3)
     expect(snap.datanode.level).toBe(5)
     expect(snap.alerts.some((a) => a.label.includes('dn-2') && a.label.includes('Offline'))).toBe(true)
   })

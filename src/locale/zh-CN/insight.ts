@@ -7,6 +7,7 @@ export default {
   'insight.source.auto': '自动',
   'insight.source.metrics': '/metrics 直连',
   'insight.source.promql': 'PromQL · {db}',
+  'insight.source.promqlGroup': 'PromQL（指标数据库）',
   'insight.source.sqlOnly': '仅 SQL',
   'insight.source.samples': '已采样 {count} 帧',
   'insight.refresh.paused': '已暂停',
@@ -47,8 +48,6 @@ export default {
   'insight.localControl.regions': 'Regions',
   'insight.localControl.rows': '总行数',
   'insight.localControl.standaloneHint': '单机模式 · 已自动精简集群专属模块',
-  'insight.clusterBanner':
-    '检测到集群模式（共 {nodes} 个节点）。当前为阶段一视图，可在数据源中选择存放监控数据的库查看聚合指标；多节点热力条与 Metasrv 面板将在阶段二提供。',
   'insight.degradedBanner':
     '未检测到 /metrics 接口且未配置监控数据库，当前仅展示 information_schema 基础数据。请在顶部「数据源」中选择存放 Prometheus 指标的库以开启完整动态遥测。',
   'insight.samplingHint': '正在采样首帧速率...',
@@ -99,6 +98,7 @@ export default {
   'insight.drawer.openMetrics': '在 Metrics 中打开',
   'insight.drawer.openPerses': '打开可视化看板',
   'insight.drawer.noTrend': '正在收集趋势采样点...',
+  'insight.drawer.activeQueries': '活跃查询 (process_list)',
   'insight.watermark.0': '空闲',
   'insight.watermark.1': '低水位',
   'insight.watermark.2': '正常',

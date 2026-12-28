@@ -10,9 +10,9 @@ import {
   type PromQLScopeSelectors,
 } from '../providers/promql-provider'
 import { buildInsightSnapshot, createEmptyTelemetry, type TelemetryMetrics } from '../providers/snapshot-builder'
-import { useInsightSettings } from './use-insight-settings'
+import useInsightSettings from './use-insight-settings'
 
-export function useInsightEngine() {
+export default function useInsightEngine() {
   const appStore = useAppStore()
   const { settings, updateLimits } = useInsightSettings()
 
@@ -103,7 +103,31 @@ export function useInsightEngine() {
     return 'sql_only'
   }
 
-  async function tick(isInitial = false): Promise<void> {
+  function clearTimer() {
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer)
+      pollTimer = null
+    }
+  }
+
+  // eslint-disable-next-line prefer-const
+  let tick: (isInitial?: boolean) => Promise<void>
+
+  function scheduleNext() {
+    clearTimer()
+    if (isDisposed || document.hidden) return
+    if (settings.refreshIntervalMs <= 0) return
+
+    // Fast 2-second second sample when using /metrics so rates appear immediately
+    const delay =
+      resolvedSource.value === 'metrics' && directProvider.sampleCount === 1 ? 2000 : settings.refreshIntervalMs
+
+    pollTimer = setTimeout(() => {
+      tick(false)
+    }, delay)
+  }
+
+  tick = async (isInitial = false): Promise<void> => {
     if (isDisposed || inFlight) return
     inFlight = true
     refreshing.value = true
@@ -175,27 +199,6 @@ export function useInsightEngine() {
         scheduleNext()
       }
     }
-  }
-
-  function clearTimer() {
-    if (pollTimer !== null) {
-      clearTimeout(pollTimer)
-      pollTimer = null
-    }
-  }
-
-  function scheduleNext() {
-    clearTimer()
-    if (isDisposed || document.hidden) return
-    if (settings.refreshIntervalMs <= 0) return
-
-    // Fast 2-second second sample when using /metrics so rates appear immediately
-    const delay =
-      resolvedSource.value === 'metrics' && directProvider.sampleCount === 1 ? 2000 : settings.refreshIntervalMs
-
-    pollTimer = setTimeout(() => {
-      tick(false)
-    }, delay)
   }
 
   async function refreshNow() {
