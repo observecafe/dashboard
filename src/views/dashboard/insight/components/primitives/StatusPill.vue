@@ -1,7 +1,9 @@
 <template>
   <button
+    :id="`card-${item.id}`"
     type="button"
     class="status-pill tabular"
+    :class="{ 'is-flashing': flashing }"
     :style="{
       background: styleObj.bg,
       borderColor: styleObj.border,
@@ -22,6 +24,7 @@
 
   const props = defineProps<{
     item: BgTaskItem
+    flashing?: boolean
   }>()
 
   defineEmits<{
@@ -46,6 +49,11 @@
     &:hover {
       box-shadow: 0 2px 6px rgba(71, 52, 96, 0.12);
       transform: translateY(-0.5px);
+    }
+
+    &.is-flashing {
+      animation: insight-pill-flash 0.55s ease-in-out 3;
+      box-shadow: 0 0 0 3px rgba(112, 47, 237, 0.35);
     }
   }
 
@@ -90,6 +98,15 @@
     50% {
       opacity: 0.45;
       transform: scale(0.86);
+    }
+  }
+  @keyframes insight-pill-flash {
+    0%,
+    100% {
+      box-shadow: 0 0 0 3px rgba(112, 47, 237, 0.45);
+    }
+    50% {
+      box-shadow: 0 0 0 6px rgba(234, 50, 95, 0.35);
     }
   }
 </style>

@@ -326,12 +326,18 @@
       </div>
 
       <!-- BACKGROUND TASKS STRIP: D7, D8, D12, D14, D16 -->
-      <div id="card-D8" class="bg-strip">
+      <div class="bg-strip">
         <div class="bg-strip__head">
           <span class="bg-strip__title">{{ $t('insight.lane.bgTasks') }}</span>
         </div>
         <div class="bg-strip__pills">
-          <StatusPill v-for="item in data.bgTasks" :key="item.id" :item="item" @select="$emit('select', $event)" />
+          <StatusPill
+            v-for="item in data.bgTasks"
+            :key="item.id"
+            :item="item"
+            :flashing="flashingCardId === `card-${item.id}`"
+            @select="$emit('select', $event)"
+          />
         </div>
       </div>
 
