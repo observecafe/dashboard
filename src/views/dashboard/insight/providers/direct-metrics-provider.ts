@@ -303,8 +303,9 @@ export class DirectMetricsProvider {
       opSchemes.some((s) => s.toLowerCase() === sc)
     )
     t.opendalScheme = preferredObjScheme || opSchemes[0] || ''
-    t.opendalQpsByOp = b.getCounterRateByLabel('opendal_operation_duration_seconds_count', 'operation')
-    t.opendalBytesByOp = b.getCounterRateByLabel('opendal_operation_bytes_sum', 'operation')
+    const schemeFilter = preferredObjScheme ? { scheme: new RegExp(`^${preferredObjScheme}$`, 'i') } : undefined
+    t.opendalQpsByOp = b.getCounterRateByLabel('opendal_operation_duration_seconds_count', 'operation', schemeFilter)
+    t.opendalBytesByOp = b.getCounterRateByLabel('opendal_operation_bytes_sum', 'operation', schemeFilter)
     t.opendalErrorRate = b.getCounterRate('opendal_operation_errors_total', { error: /^(?!NotFound$).+$/ })
     t.gcRunsRate = b.getCounterRate('greptime_mito_gc_runs_total')
     t.gcDeletedFilesRate = b.getCounterRate('greptime_mito_gc_files_deleted_total')
@@ -361,6 +362,90 @@ export class DirectMetricsProvider {
   }
 }
 
+function splitTomlSections(toml: string): Map<string, string> {
+  const sections = new Map<string, string[]>()
+  let current = ''
+  toml.split(/\r?\n/).forEach((rawLine) => {
+    // Strip trailing comments outside quotes (TOML config from /config has no inline # inside quoted strings)
+    const commentIdx = rawLine.indexOf('#')
+    const line = (commentIdx >= 0 ? rawLine.slice(0, commentIdx) : rawLine).trim()
+    if (!line) return
+    const secMatch = line.match(/^\[([^\]]+)\]$/)
+    if (secMatch) {
+      current = secMatch[1].trim().toLowerCase()
+      if (!sections.has(current)) sections.set(current, [])
+      return
+    }
+    const list = sections.get(current) || []
+    list.push(line)
+    sections.set(current, list)
+  })
+  const out = new Map<string, string>()
+  sections.forEach((lines, key) => out.set(key, lines.join('\n')))
+  return out
+}
+
+/**
+ * Parse GreptimeDB `/config` TOML text into reference capacity limits,
+ * respecting `[storage]` vs `[region_engine.mito]` semantics across v1.0–v1.4+.
+ */
+export function parseRunningConfigLimits(toml: string): Partial<InsightLimits> | null {
+  if (!toml || toml.trimStart().startsWith('<')) return null
+  const sections = splitTomlSections(toml)
+  const storageSec = sections.get('storage') || ''
+  const mitoSec = sections.get('region_engine.mito') || ''
+  const querySec = sections.get('query') || ''
+  const allUncommented = Array.from(sections.values()).join('\n')
+
+  const out: Partial<InsightLimits> = {}
+
+  const wbMatch =
+    mitoSec.match(/^\s*global_write_buffer_size\s*=\s*"([^"]+)"/m) ||
+    allUncommented.match(/^\s*global_write_buffer_size\s*=\s*"([^"]+)"/m)
+  if (wbMatch) {
+    const mb = parseHumanSizeToMB(wbMatch[1])
+    if (mb && mb > 0) out.writeBufferMB = mb
+  }
+
+  const qmMatch =
+    querySec.match(/^\s*memory_pool_size\s*=\s*"([^"]+)"/m) ||
+    allUncommented.match(/^\s*memory_pool_size\s*=\s*"([^"]+)"/m)
+  if (qmMatch) {
+    const mb = parseHumanSizeToMB(qmMatch[1])
+    if (mb && mb > 0) out.queryMemoryMB = mb
+  }
+
+  const smMatch = mitoSec.match(/^\s*scan_memory_limit\s*=\s*"([^"]+)"/m)
+  if (smMatch) {
+    const mb = parseHumanSizeToMB(smMatch[1])
+    if (mb && mb > 0) out.scanMemoryMB = mb
+  }
+
+  const storageTypeMatch = storageSec.match(/^\s*type\s*=\s*"([^"]+)"/m)
+  const storageType = (storageTypeMatch?.[1] || 'File').trim().toLowerCase()
+  const isObjectStore = storageType !== 'file'
+
+  const writeCacheTrue = /^\s*enable_write_cache\s*=\s*true\b/im.test(mitoSec)
+  const writeCacheFalse = /^\s*enable_write_cache\s*=\s*false\b/im.test(mitoSec)
+  // GreptimeDB enables Mito write cache automatically when using object storage unless explicitly disabled
+  const writeCacheEnabled = writeCacheTrue || (isObjectStore && !writeCacheFalse)
+
+  const readCacheExplicitTrue = /^\s*enable_read_cache\s*=\s*true\b/im.test(storageSec)
+
+  const writeCacheSizeMatch = mitoSec.match(/^\s*write_cache_size\s*=\s*"([^"]+)"/m)
+  const readCacheCapMatch = storageSec.match(/^\s*cache_capacity\s*=\s*"([^"]+)"/m)
+
+  if (writeCacheEnabled && writeCacheSizeMatch) {
+    const mb = parseHumanSizeToMB(writeCacheSizeMatch[1])
+    if (mb && mb > 0) out.writeCacheGB = Number(Math.max(0.01, mb / 1024).toFixed(2))
+  } else if (isObjectStore && readCacheExplicitTrue && readCacheCapMatch) {
+    const mb = parseHumanSizeToMB(readCacheCapMatch[1])
+    if (mb && mb > 0) out.writeCacheGB = Number(Math.max(0.01, mb / 1024).toFixed(2))
+  }
+
+  return Object.keys(out).length > 0 ? out : null
+}
+
 /**
  * Best-effort optional probe of `GET /config` (running TOML) to pre-fill manual
  * reference limits for Q4 a+b without touching GreptimeDB backend code.
@@ -378,29 +463,7 @@ export async function probeRunningConfigLimits(): Promise<Partial<InsightLimits>
         : typeof (res as { data?: unknown })?.data === 'string'
         ? (res as { data: string }).data
         : ''
-    if (!toml || toml.trimStart().startsWith('<')) return null
-
-    const out: Partial<InsightLimits> = {}
-    const wbMatch = toml.match(/global_write_buffer_size\s*=\s*"([^"]+)"/)
-    if (wbMatch) {
-      const mb = parseHumanSizeToMB(wbMatch[1])
-      if (mb && mb > 0) out.writeBufferMB = mb
-    }
-    const qmMatch = toml.match(/memory_pool_size\s*=\s*"([^"]+)"/)
-    if (qmMatch) {
-      const mb = parseHumanSizeToMB(qmMatch[1])
-      if (mb && mb > 0) out.queryMemoryMB = mb
-    }
-    const readCacheEnabled = !/enable_read_cache\s*=\s*false/.test(toml)
-    const writeCacheEnabled = /enable_write_cache\s*=\s*true/.test(toml)
-    if (readCacheEnabled || writeCacheEnabled) {
-      const wcMatch = toml.match(/cache_capacity\s*=\s*"([^"]+)"/) || toml.match(/write_cache_size\s*=\s*"([^"]+)"/)
-      if (wcMatch) {
-        const mb = parseHumanSizeToMB(wcMatch[1])
-        if (mb && mb > 0) out.writeCacheGB = Number(Math.max(0.01, mb / 1024).toFixed(2))
-      }
-    }
-    return Object.keys(out).length > 0 ? out : null
+    return parseRunningConfigLimits(toml)
   } catch {
     return null
   }

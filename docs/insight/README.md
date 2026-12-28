@@ -58,9 +58,31 @@ In Standalone mode, all cluster-only modules stay hidden and clicking **Detect f
 
 ---
 
+## GreptimeDB v1.0+ Compatibility Matrix
+
+Insight requires **zero GreptimeDB backend modifications** and is end-to-end verified across GreptimeDB `v1.0.0` through `v1.4.0-beta.3` in both **Standalone** (`/metrics` Direct + `/config` probe) and **7-Node Distributed Cluster** (`2 MS + 2 FE + 2 DN + 1 FL` + `etcd` + MinIO S3 + Prometheus `greptime_metrics`):
+
+| GreptimeDB Version | Standalone (Local FS) | Standalone (MinIO S3) | 7-Node Cluster (MinIO S3) | Version-Specific Adaptation |
+| --- | :---: | :---: | :---: | --- |
+| `v1.0.0` | PASS | PASS | PASS | Flat scalar PromQL batches + individual P99 queries avoid pre-`#8504` PromQL `or` planner crash (`No field named time.`); `D3 In-flight` / `D11` capacity / `compaction_tasks` degrade cleanly to `—` |
+| `v1.1.4` | PASS | — | PASS | Same pre-`#8504` PromQL compatibility; `0` PromQL/SQL/JS errors; all P99 & Flownode latencies populated |
+| `v1.2.1` | PASS | — | PASS | `greptime_query_remote_dyn_filter_update_rpc_total` isolated from `batchFrontendGauges` to prevent transient Metric Engine `status`-tag cache race from impacting other Frontend gauges |
+| `v1.3.3` | PASS | — | PASS | `information_schema.process_list` distributed 500 auto-disabled after first probe (`localStorage` TTL cache); `0` PromQL/JS errors |
+| `v1.4.0-beta.2` | PASS | PASS | PASS | Full telemetry incl. `D3 In-flight`, `D11` per-cache `/capacity`, `compaction_tasks`; 12-round integration & chaos suite verified |
+| `v1.4.0-beta.3` | PASS | — | PASS | Full telemetry + `0` PromQL/SQL/JS errors; adaptive `10m@10s` trend fallback renders sparklines on fresh clusters (< 2 min uptime) |
+
+Key cross-version safeguards built into Insight:
+
+- **Schema-Driven `information_schema` Discovery**: Queries `information_schema.columns` once per host so version-gated tables (e.g. `compaction_tasks` added in `v1.4`) are never queried on `v1.0–v1.3`, and unsupported distributed tables (`process_list` on `v1.3+`) auto-disable silently.
+- **Planner-Safe PromQL Batching & Self-Healing Split**: Runs `histogram_quantile` and ratio (`/`) queries individually, flattens fallback chains (no nested `or`), and automatically splits any failing `or` batch into individual queries with per-`(db, batchId)` caching.
+- **Section-Aware `/config` Limit Probe**: Parses `[storage]` and `[region_engine.mito]` separately so Local FS (`type = "File"`, `enable_write_cache = false`) never gets a bogus `5 GB` write-cache limit, while S3 prioritizes `write_cache_size` over `[storage].cache_capacity`.
+- **Adaptive Trend Sparklines**: Queries `1h @ 60s` first and automatically falls back to `10m @ 10s` when a freshly started cluster has fewer than 2 aligned points.
+
+---
+
 ## To-Do: Follow-Up GreptimeDB Telemetry Enhancements
 
-Insight works with **zero GreptimeDB backend modifications** on existing versions (verified end-to-end against `v1.4.0-beta.2`). To eliminate remaining manual reference limits and frontend workarounds, the following metrics and improvements are tracked for follow-up PRs in `GreptimeTeam/greptimedb`:
+Insight works with **zero GreptimeDB backend modifications** on existing versions (verified end-to-end across `v1.0.0`–`v1.4.0-beta.3`). To eliminate remaining manual reference limits and frontend workarounds, the following metrics and improvements are tracked for follow-up PRs in `GreptimeTeam/greptimedb`:
 
 ### P0 — Missing Capacity / Limit Gauges (Auto Watermark Denominators)
 
@@ -81,6 +103,7 @@ GreptimeDB already follows the `*_limit_bytes` gauge convention for request memo
 ### P2 — Distributed Operations, Storage & Protocol Observability
 
 - [ ] **F2 Distributed `information_schema.process_list`** (`src/catalog/src/process_manager.rs`): complete remote Frontend `list_process` RPC (or degrade gracefully to local processes on partial failure) so multi-Frontend clusters can display active queries without returning HTTP 500 `Unimplemented`.
+- [ ] **Metric Engine PromQL `table_info_cache` Schema Race (`v1.2–v1.4`)** (`src/query/src/promql/planner.rs`): when a new label column (e.g. `status` on `greptime_query_remote_dyn_filter_update_rpc_total`) is lazily added to a logical metric table via another Frontend, refresh the physical table metadata if `scan_tag_columns` references a column absent from the cached physical schema instead of failing with `No field named <tag>`.
 - [ ] **Storage Backend Info & Local Disk Space Gauges** (`src/datanode/src/datanode.rs`): expose startup static info gauge `greptime_storage_backend_info{scheme, bucket, write_cache_enabled}` (eliminating cold-start inference from OpenDAL I/O metrics) plus local disk gauges `greptime_local_disk_{total,available}_bytes{dir="data|wal|write_cache"}`.
 - [ ] **Ingress Per-Protocol Ingest Rows & HTTP/gRPC Active Connections** (`src/servers-api/src/metrics.rs`): add a `protocol` label to `greptime_table_operator_ingest_rows` (enabling exact per-protocol write breakdowns instead of subtracting PRW/OTLP/Logs) and expose `greptime_servers_{http,grpc}_connection_count` alongside MySQL/PG connection gauges.
 - [ ] **Metasrv M1 Leader & Online Node Gauges** (`src/meta-srv/src/metrics.rs`): expose `greptime_meta_is_leader` (`0/1`) and `greptime_meta_online_nodes{role}` in Prometheus metrics so alerting does not rely solely on `information_schema.cluster_info`.

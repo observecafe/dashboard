@@ -22,18 +22,74 @@ export interface PromQLScopeSelectors {
   metasrv?: string | null
 }
 
+const splitBatchCache = new Set<string>()
+
+export function resetPromQLBatchCache(): void {
+  splitBatchCache.clear()
+}
+
+interface MarkedPromItem {
+  key: string
+  expr: string
+}
+
+async function queryPromInstantStrict(query: string, db: string): Promise<PromVectorSample[]> {
+  const res: any = await axios.get(`${PROM_BASE}/query`, {
+    suppressErrorToast: true,
+    timeout: 6000,
+    params: { query, db },
+  })
+  if (res?.status === 'error' || res?.data?.status === 'error') {
+    throw new Error(res?.error || res?.data?.error || 'PromQL query error')
+  }
+  const result = res?.data?.result ?? res?.result
+  return Array.isArray(result) ? result : []
+}
+
 async function queryPromInstant(query: string, db: string): Promise<PromVectorSample[]> {
   try {
-    const res: any = await axios.get(`${PROM_BASE}/query`, {
-      suppressErrorToast: true,
-      timeout: 6000,
-      params: { query, db },
-    })
-    const result = res?.data?.result ?? res?.result
-    return Array.isArray(result) ? result : []
+    return await queryPromInstantStrict(query, db)
   } catch {
     return []
   }
+}
+
+/**
+ * Execute a homogeneous batch of flat scalar PromQL expressions joined via `or`
+ * with `label_replace` markers. If any GreptimeDB version rejects the combined
+ * `or` plan (e.g. cold metric table schema alignment race), transparently falls
+ * back to individual instant queries and caches split mode per `(db, batchId)`.
+ */
+async function queryPromMarkedBatch(
+  batchId: string,
+  items: MarkedPromItem[],
+  db: string
+): Promise<Record<string, number>> {
+  if (items.length === 0) return {}
+  const cacheKey = `${db}:${batchId}`
+
+  if (!splitBatchCache.has(cacheKey)) {
+    const joined = items.map((item) => wrapMarker(item.expr, item.key)).join(' or ')
+    try {
+      const samples = await queryPromInstantStrict(joined, db)
+      return mapByMarker(samples)
+    } catch {
+      splitBatchCache.add(cacheKey)
+    }
+  }
+
+  const individual = await runWithConcurrency(
+    items.map((item) => async () => {
+      const samples = await queryPromInstant(item.expr, db)
+      return { key: item.key, val: scalarOf(samples) }
+    }),
+    6
+  )
+  const out: Record<string, number> = {}
+  individual.forEach(({ key, val }) => {
+    if (val !== null) out[key] = val
+  })
+  return out
 }
 
 function scalarOf(samples: PromVectorSample[]): number | null {
@@ -150,16 +206,21 @@ export async function probeMetricsDatabase(availableDatabases: string[]): Promis
     ])
   )
 
+  const probeQueries = [
+    'count(greptime_mito_region_count)',
+    'count(greptime_mito_write_buffer_bytes)',
+    'count(greptime_servers_http_requests_elapsed_count)',
+  ]
+
   for (let i = 0; i < candidates.length; i += 1) {
     const db = candidates[i]
-    // eslint-disable-next-line no-await-in-loop
-    const samples = await queryPromInstant(
-      'count(greptime_mito_region_count) or count(greptime_mito_write_buffer_bytes) or count(greptime_servers_http_requests_elapsed_count)',
-      db
-    )
-    const cnt = scalarOf(samples)
-    if (cnt !== null && cnt > 0) {
-      return db
+    for (let j = 0; j < probeQueries.length; j += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const samples = await queryPromInstant(probeQueries[j], db)
+      const cnt = scalarOf(samples)
+      if (cnt !== null && cnt > 0) {
+        return db
+      }
     }
   }
   return null
@@ -185,174 +246,188 @@ export async function fetchPromQLTelemetry(
   const dn = (extra = '') => buildSelector(dnFrag, extra)
   const ms = (extra = '') => buildSelector(msFrag, extra)
 
-  // Batch 1: Scalar rates & ingress metrics (Frontend-scoped)
-  const batchScalarIngress = [
-    wrapMarker(`sum(rate(greptime_table_operator_ingest_rows${fe()}[1m]))`, 'ingest_rows'),
-    wrapMarker(`sum(rate(greptime_servers_prometheus_remote_write_samples${fe()}[1m]))`, 'prw_samples'),
-    wrapMarker(`sum(rate(greptime_frontend_otlp_metrics_rows${fe()}[1m]))`, 'otlp_m'),
-    wrapMarker(`sum(rate(greptime_frontend_otlp_logs_rows${fe()}[1m]))`, 'otlp_l'),
-    wrapMarker(`sum(rate(greptime_frontend_otlp_traces_rows${fe()}[1m]))`, 'otlp_t'),
-    wrapMarker(`sum(rate(greptime_servers_http_logs_ingestion_counter${fe()}[1m]))`, 'logs_http'),
-    wrapMarker(`sum(rate(greptime_servers_loki_logs_ingestion_counter${fe()}[1m]))`, 'logs_loki'),
-    wrapMarker(`sum(rate(greptime_servers_elasticsearch_logs_docs_count${fe()}[1m]))`, 'logs_es'),
-    wrapMarker(
-      `sum(rate(greptime_servers_http_requests_elapsed_count${fe('path!~"/health|/metrics|/config"')}[1m]))`,
-      'http_qps'
-    ),
-    wrapMarker(
-      `sum(rate(greptime_servers_grpc_db_request_elapsed_count${fe()}[1m])) or sum(rate(greptime_servers_grpc_requests_elapsed_count${fe(
+  // Batch 1: Flat scalar rates & ingress metrics (Frontend-scoped; no nested `or`)
+  const batchScalarIngressItems: MarkedPromItem[] = [
+    { key: 'ingest_rows', expr: `sum(rate(greptime_table_operator_ingest_rows${fe()}[1m]))` },
+    { key: 'prw_samples', expr: `sum(rate(greptime_servers_prometheus_remote_write_samples${fe()}[1m]))` },
+    { key: 'otlp_m', expr: `sum(rate(greptime_frontend_otlp_metrics_rows${fe()}[1m]))` },
+    { key: 'otlp_l', expr: `sum(rate(greptime_frontend_otlp_logs_rows${fe()}[1m]))` },
+    { key: 'otlp_t', expr: `sum(rate(greptime_frontend_otlp_traces_rows${fe()}[1m]))` },
+    { key: 'logs_http', expr: `sum(rate(greptime_servers_http_logs_ingestion_counter${fe()}[1m]))` },
+    { key: 'logs_loki', expr: `sum(rate(greptime_servers_loki_logs_ingestion_counter${fe()}[1m]))` },
+    { key: 'logs_es', expr: `sum(rate(greptime_servers_elasticsearch_logs_docs_count${fe()}[1m]))` },
+    {
+      key: 'http_qps',
+      expr: `sum(rate(greptime_servers_http_requests_elapsed_count${fe('path!~"/health|/metrics|/config"')}[1m]))`,
+    },
+    { key: 'grpc_qps', expr: `sum(rate(greptime_servers_grpc_db_request_elapsed_count${fe()}[1m]))` },
+    {
+      key: 'grpc_qps_fb',
+      expr: `sum(rate(greptime_servers_grpc_requests_elapsed_count${fe(
         'path!~"/greptime.v1.HealthCheck.*|/greptime.v1.flow.*|/arrow.flight.protocol.FlightService/DoGet"'
       )}[1m]))`,
-      'grpc_qps'
-    ),
-    wrapMarker(`sum(rate(greptime_servers_mysql_query_elapsed_count${fe()}[1m]))`, 'mysql_qps'),
-    wrapMarker(`sum(rate(greptime_servers_postgres_query_elapsed_count${fe()}[1m]))`, 'pg_qps'),
-    wrapMarker(`sum(rate(greptime_servers_http_sql_elapsed_count${fe()}[1m]))`, 'http_sql_qps'),
-    wrapMarker(
-      `sum(rate(greptime_servers_http_prometheus_promql_elapsed_count${fe()}[1m])) or sum(rate(greptime_servers_http_promql_elapsed_count${fe()}[1m]))`,
-      'promql_qps'
-    ),
-    wrapMarker(`sum(rate(greptime_frontend_grpc_handle_query_elapsed_count${fe()}[1m]))`, 'grpc_qry_qps'),
-    wrapMarker(`sum(rate(greptime_servers_error${fe()}[1m]))`, 'srv_err'),
-    wrapMarker(
-      `sum(rate(greptime_servers_http_requests_elapsed_count${fe(
+    },
+    { key: 'mysql_qps', expr: `sum(rate(greptime_servers_mysql_query_elapsed_count${fe()}[1m]))` },
+    { key: 'pg_qps', expr: `sum(rate(greptime_servers_postgres_query_elapsed_count${fe()}[1m]))` },
+    { key: 'http_sql_qps', expr: `sum(rate(greptime_servers_http_sql_elapsed_count${fe()}[1m]))` },
+    { key: 'promql_qps', expr: `sum(rate(greptime_servers_http_prometheus_promql_elapsed_count${fe()}[1m]))` },
+    { key: 'promql_qps_fb', expr: `sum(rate(greptime_servers_http_promql_elapsed_count${fe()}[1m]))` },
+    { key: 'grpc_qry_qps', expr: `sum(rate(greptime_frontend_grpc_handle_query_elapsed_count${fe()}[1m]))` },
+    { key: 'srv_err', expr: `sum(rate(greptime_servers_error${fe()}[1m]))` },
+    {
+      key: 'http_5xx',
+      expr: `sum(rate(greptime_servers_http_requests_elapsed_count${fe(
         'path!~"/health|/metrics|/config",code=~"5.."'
       )}[1m]))`,
-      'http_5xx'
-    ),
-  ].join(' or ')
+    },
+  ]
 
-  // Batch 2: Frontend admission, PRW batcher, operator, metadata cache, runtime gauges
-  const batchFrontendGauges = [
-    wrapMarker(`sum(greptime_servers_mysql_connection_count${fe()})`, 'mysql_conns'),
-    wrapMarker(`sum(greptime_servers_postgres_connection_count${fe()})`, 'pg_conns'),
-    wrapMarker(`sum(greptime_servers_request_memory_in_use_bytes${fe()})`, 'req_mem_use'),
-    wrapMarker(`sum(greptime_servers_request_memory_limit_bytes${fe()})`, 'req_mem_lim'),
-    wrapMarker(`sum(rate(greptime_servers_request_memory_rejected_total${fe()}[1m]))`, 'req_mem_rej'),
-    wrapMarker(`sum(rate(greptime_servers_auth_failure_count${fe()}[1m]))`, 'auth_fail'),
-    wrapMarker(`sum(greptime_prom_store_pending_rows${fe()})`, 'prw_pending'),
-    wrapMarker(`sum(greptime_prom_store_pending_batches${fe()})`, 'prw_batches'),
-    wrapMarker(`sum(rate(greptime_pending_rows_flush_dropped_rows${fe()}[1m]))`, 'prw_drop'),
-    wrapMarker(`sum(rate(greptime_pending_rows_flush_failures${fe()}[1m]))`, 'prw_fail'),
-    wrapMarker(`sum(rate(greptime_table_operator_bulk_insert_message_size_sum${fe()}[1m]))`, 'bulk_bps'),
-    wrapMarker(
-      `sum(rate(greptime_table_operator_create_alter_on_demand_count${fe()}[1m])) or sum(rate(greptime_table_operator_create_table_count${fe()}[1m]))`,
-      'auto_ddl'
-    ),
-    wrapMarker(`sum(rate(greptime_table_operator_mirror_rows${fe()}[1m]))`, 'flow_mirror'),
-    wrapMarker(`sum(greptime_query_memory_pool_usage_bytes${fe()})`, 'qry_mem'),
-    wrapMarker(`sum(rate(greptime_query_memory_pool_rejected_total${fe()}[1m]))`, 'qry_mem_rej'),
-    wrapMarker(
-      `(sum(rate(greptime_query_merge_scan_regions_sum${fe()}[1m])) / sum(rate(greptime_query_merge_scan_regions_count${fe()}[1m]))) or sum(greptime_query_merge_scan_regions${fe()})`,
-      'ms_regions'
-    ),
-    wrapMarker(`sum(rate(greptime_query_merge_scan_errors_total${fe()}[1m]))`, 'ms_err'),
-    wrapMarker(`sum(rate(greptime_push_down_fallback_errors_total${fe()}[1m]))`, 'fb_err'),
-    wrapMarker(
-      `sum(rate(greptime_query_remote_dyn_filter_update_rpc_total${fe()}[1m])) or sum(rate(greptime_grpc_region_request_count${fe(
-        'request_type="RemoteDynFilter"'
-      )}[1m]))`,
-      'dyn_filter'
-    ),
-    wrapMarker(
-      `sum(rate(greptime_meta_cache_container_cache_get${fe(
+  // Batch 2: Flat Frontend admission, PRW batcher, operator, metadata cache, runtime gauges
+  const batchFrontendGaugeItems: MarkedPromItem[] = [
+    { key: 'mysql_conns', expr: `sum(greptime_servers_mysql_connection_count${fe()})` },
+    { key: 'pg_conns', expr: `sum(greptime_servers_postgres_connection_count${fe()})` },
+    { key: 'req_mem_use', expr: `sum(greptime_servers_request_memory_in_use_bytes${fe()})` },
+    { key: 'req_mem_lim', expr: `sum(greptime_servers_request_memory_limit_bytes${fe()})` },
+    { key: 'req_mem_rej', expr: `sum(rate(greptime_servers_request_memory_rejected_total${fe()}[1m]))` },
+    { key: 'auth_fail', expr: `sum(rate(greptime_servers_auth_failure_count${fe()}[1m]))` },
+    { key: 'prw_pending', expr: `sum(greptime_prom_store_pending_rows${fe()})` },
+    { key: 'prw_batches', expr: `sum(greptime_prom_store_pending_batches${fe()})` },
+    { key: 'prw_drop', expr: `sum(rate(greptime_pending_rows_flush_dropped_rows${fe()}[1m]))` },
+    { key: 'prw_fail', expr: `sum(rate(greptime_pending_rows_flush_failures${fe()}[1m]))` },
+    { key: 'bulk_bps', expr: `sum(rate(greptime_table_operator_bulk_insert_message_size_sum${fe()}[1m]))` },
+    { key: 'auto_ddl', expr: `sum(rate(greptime_table_operator_create_alter_on_demand_count${fe()}[1m]))` },
+    { key: 'auto_ddl_fb', expr: `sum(rate(greptime_table_operator_create_table_count${fe()}[1m]))` },
+    { key: 'flow_mirror', expr: `sum(rate(greptime_table_operator_mirror_rows${fe()}[1m]))` },
+    { key: 'qry_mem', expr: `sum(greptime_query_memory_pool_usage_bytes${fe()})` },
+    { key: 'qry_mem_rej', expr: `sum(rate(greptime_query_memory_pool_rejected_total${fe()}[1m]))` },
+    { key: 'ms_regions_fb', expr: `sum(greptime_query_merge_scan_regions${fe()})` },
+    { key: 'ms_err', expr: `sum(rate(greptime_query_merge_scan_errors_total${fe()}[1m]))` },
+    { key: 'fb_err', expr: `sum(rate(greptime_push_down_fallback_errors_total${fe()}[1m]))` },
+    {
+      key: 'dyn_filter_fb',
+      expr: `sum(rate(greptime_grpc_region_request_count${fe('request_type="RemoteDynFilter"')}[1m]))`,
+    },
+    {
+      key: 'meta_cache_get',
+      expr: `sum(rate(greptime_meta_cache_container_cache_get${fe(
         'name=~"table_route_cache|partition_info_cache|table_info_cache|table_cache"'
       )}[1m]))`,
-      'meta_cache_get'
-    ),
-    wrapMarker(
-      `sum(rate(greptime_meta_cache_container_cache_miss${fe(
+    },
+    {
+      key: 'meta_cache_miss',
+      expr: `sum(rate(greptime_meta_cache_container_cache_miss${fe(
         'name=~"table_route_cache|partition_info_cache|table_info_cache|table_cache"'
       )}[1m]))`,
-      'meta_cache_miss'
-    ),
-    wrapMarker(`sum(rate(greptime_query_stage_elapsed_count${fe('stage="merge_scan_poll"')}[1m]))`, 'f9_poll_qps'),
-    wrapMarker(`sum(greptime_runtime_threads_alive${dn()})`, 'thr_alive'),
-    wrapMarker(`sum(greptime_runtime_threads_idle${dn()})`, 'thr_idle'),
-  ].join(' or ')
+    },
+    { key: 'f9_poll_qps', expr: `sum(rate(greptime_query_stage_elapsed_count${fe('stage="merge_scan_poll"')}[1m]))` },
+    { key: 'thr_alive', expr: `sum(greptime_runtime_threads_alive${dn()})` },
+    { key: 'thr_idle', expr: `sum(greptime_runtime_threads_idle${dn()})` },
+  ]
 
-  // Batch 3: Datanode gauges & counters (Datanode-scoped) + Flownode
-  const batchDatanodeScalars = [
-    wrapMarker(`sum(greptime_mito_write_buffer_bytes${dn()})`, 'wb_bytes'),
-    wrapMarker(`sum(greptime_mito_memtable_active_series_count${dn()})`, 'active_series'),
-    wrapMarker(`sum(greptime_mito_memtable_field_builder_count${dn()})`, 'field_builders'),
-    wrapMarker(`sum(greptime_mito_region_count${dn()})`, 'mito_regions'),
-    wrapMarker(`sum(greptime_metric_engine_logical_region_count${dn()})`, 'metric_logical'),
-    wrapMarker(`sum(greptime_metric_engine_physical_region_count${dn()})`, 'metric_physical'),
-    wrapMarker(`sum(rate(greptime_mito_write_rows_total${dn('type!="delete"')}[1m]))`, 'mito_write_rows'),
-    wrapMarker(`sum(rate(greptime_datanode_region_request_fail_count${dn()}[1m]))`, 'region_fail'),
-    wrapMarker(`sum(rate(greptime_mito_write_reject_total${dn()}[1m]))`, 'write_reject'),
-    wrapMarker(`sum(rate(greptime_mito_write_stall_total${dn()}[1m]))`, 'write_stall'),
-    wrapMarker(`sum(greptime_mito_inflight_flush_count${dn()})`, 'flush_inflight'),
-    wrapMarker(`sum(rate(greptime_mito_flush_bytes_total${dn()}[1m]))`, 'flush_bps'),
-    wrapMarker(`sum(rate(greptime_mito_flush_failure_total${dn()}[1m]))`, 'flush_fail'),
-    wrapMarker(`sum(greptime_mito_inflight_compaction_count${dn()})`, 'compact_inflight'),
-    wrapMarker(`sum(greptime_mito_compaction_memory_in_use_bytes${dn()})`, 'compact_mem_use'),
-    wrapMarker(`sum(greptime_mito_compaction_memory_limit_bytes${dn()})`, 'compact_mem_lim'),
-    wrapMarker(`sum(rate(greptime_mito_compaction_failure_total${dn()}[1m]))`, 'compact_fail'),
-    wrapMarker(`sum(greptime_mito_scan_memory_usage_bytes${dn()})`, 'scan_mem'),
-    wrapMarker(
-      `sum(rate(greptime_mito_read_rows_return_sum${dn()}[1m])) or sum(rate(greptime_mito_read_rows_total${dn(
-        'type!="compaction"'
-      )}[1m]))`,
-      'read_rows'
-    ),
-    wrapMarker(`sum(rate(greptime_mito_read_stage_elapsed_count${dn('stage="scan"')}[1m]))`, 'mito_scan_qps'),
-    wrapMarker(`sum(rate(greptime_mito_scan_requests_rejected_total${dn()}[1m]))`, 'scan_rej'),
-    wrapMarker(`sum(rate(greptime_mito_scan_memory_exhausted_total${dn()}[1m]))`, 'scan_exh'),
-    wrapMarker(`sum(rate(greptime_index_create_rows_total${dn()}[1m]))`, 'index_create_rows'),
-    wrapMarker(`sum(rate(raft_engine_write_size_sum${dn()}[1m]))`, 'wal_raft_bps'),
-    wrapMarker(`sum(rate(opendal_operation_errors_total${dn('error!="NotFound"')}[1m]))`, 'opendal_err'),
-    wrapMarker(`sum(rate(greptime_mito_gc_runs_total${dn()}[1m]))`, 'gc_runs'),
-    wrapMarker(`sum(rate(greptime_mito_gc_errors_total${dn()}[1m]))`, 'gc_err'),
-    wrapMarker('sum(greptime_flow_task_count)', 'flow_tasks'),
-    wrapMarker('sum(greptime_flow_batching_engine_bulk_mark_time_window)', 'flow_dirty'),
-    wrapMarker('sum(rate(greptime_flow_batching_error_count[1m]))', 'flow_err'),
-  ].join(' or ')
+  // Batch 3: Flat Datanode gauges & counters (Datanode-scoped) + Flownode
+  const batchDatanodeScalarItems: MarkedPromItem[] = [
+    { key: 'wb_bytes', expr: `sum(greptime_mito_write_buffer_bytes${dn()})` },
+    { key: 'active_series', expr: `sum(greptime_mito_memtable_active_series_count${dn()})` },
+    { key: 'field_builders', expr: `sum(greptime_mito_memtable_field_builder_count${dn()})` },
+    { key: 'mito_regions', expr: `sum(greptime_mito_region_count${dn()})` },
+    { key: 'metric_logical', expr: `sum(greptime_metric_engine_logical_region_count${dn()})` },
+    { key: 'metric_physical', expr: `sum(greptime_metric_engine_physical_region_count${dn()})` },
+    { key: 'mito_write_rows', expr: `sum(rate(greptime_mito_write_rows_total${dn('type!="delete"')}[1m]))` },
+    { key: 'region_fail', expr: `sum(rate(greptime_datanode_region_request_fail_count${dn()}[1m]))` },
+    { key: 'write_reject', expr: `sum(rate(greptime_mito_write_reject_total${dn()}[1m]))` },
+    { key: 'write_stall', expr: `sum(rate(greptime_mito_write_stall_total${dn()}[1m]))` },
+    { key: 'flush_inflight', expr: `sum(greptime_mito_inflight_flush_count${dn()})` },
+    { key: 'flush_bps', expr: `sum(rate(greptime_mito_flush_bytes_total${dn()}[1m]))` },
+    { key: 'flush_fail', expr: `sum(rate(greptime_mito_flush_failure_total${dn()}[1m]))` },
+    { key: 'compact_inflight', expr: `sum(greptime_mito_inflight_compaction_count${dn()})` },
+    { key: 'compact_mem_use', expr: `sum(greptime_mito_compaction_memory_in_use_bytes${dn()})` },
+    { key: 'compact_mem_lim', expr: `sum(greptime_mito_compaction_memory_limit_bytes${dn()})` },
+    { key: 'compact_fail', expr: `sum(rate(greptime_mito_compaction_failure_total${dn()}[1m]))` },
+    { key: 'scan_mem', expr: `sum(greptime_mito_scan_memory_usage_bytes${dn()})` },
+    { key: 'read_rows', expr: `sum(rate(greptime_mito_read_rows_return_sum${dn()}[1m]))` },
+    { key: 'read_rows_fb', expr: `sum(rate(greptime_mito_read_rows_total${dn('type!="compaction"')}[1m]))` },
+    { key: 'mito_scan_qps', expr: `sum(rate(greptime_mito_read_stage_elapsed_count${dn('stage="scan"')}[1m]))` },
+    { key: 'scan_rej', expr: `sum(rate(greptime_mito_scan_requests_rejected_total${dn()}[1m]))` },
+    { key: 'scan_exh', expr: `sum(rate(greptime_mito_scan_memory_exhausted_total${dn()}[1m]))` },
+    { key: 'index_create_rows', expr: `sum(rate(greptime_index_create_rows_total${dn()}[1m]))` },
+    { key: 'wal_raft_bps', expr: `sum(rate(raft_engine_write_size_sum${dn()}[1m]))` },
+    { key: 'opendal_err', expr: `sum(rate(opendal_operation_errors_total${dn('error!="NotFound"')}[1m]))` },
+    { key: 'gc_runs', expr: `sum(rate(greptime_mito_gc_runs_total${dn()}[1m]))` },
+    { key: 'gc_err', expr: `sum(rate(greptime_mito_gc_errors_total${dn()}[1m]))` },
+    { key: 'flow_tasks', expr: 'sum(greptime_flow_task_count)' },
+    { key: 'flow_dirty', expr: 'sum(greptime_flow_batching_engine_bulk_mark_time_window)' },
+    { key: 'flow_err', expr: 'sum(rate(greptime_flow_batching_error_count[1m]))' },
+  ]
 
-  // Batch 4: Key P99 histograms
-  const batchP99 = [
-    wrapMarker(
-      `histogram_quantile(0.99, sum by (le) (rate(greptime_servers_http_requests_elapsed_bucket${fe(
-        'path!~"/health|/metrics|/config"'
-      )}[1m])))`,
-      'http_p99'
-    ),
-    wrapMarker(
-      `histogram_quantile(0.99, sum by (le) (rate(greptime_servers_grpc_db_request_elapsed_bucket${fe()}[1m]))) or histogram_quantile(0.99, sum by (le) (rate(greptime_servers_grpc_requests_elapsed_bucket${fe(
-        'path!~"/greptime.v1.HealthCheck.*|/greptime.v1.flow.*"'
-      )}[1m])))`,
-      'grpc_p99'
-    ),
-    wrapMarker(
-      `histogram_quantile(0.99, sum by (le) (rate(greptime_meta_cache_container_load_cache_bucket${fe(
-        'name=~"table_route_cache|partition_info_cache|table_info_cache|table_cache"'
-      )}[1m]))) or histogram_quantile(0.99, sum by (le) (rate(greptime_catalog_kv_get_remote_bucket${fe()}[1m])))`,
-      'meta_load_p99'
-    ),
-    wrapMarker(
-      `histogram_quantile(0.99, sum by (le) (rate(greptime_mito_read_stage_elapsed_bucket${dn('stage="scan"')}[1m])))`,
-      'mito_scan_p99'
-    ),
-    wrapMarker(
-      `histogram_quantile(0.99, sum by (le) (rate(raft_engine_sync_log_duration_seconds_bucket${dn()}[1m])))`,
-      'wal_p99'
-    ),
-    wrapMarker(
-      `histogram_quantile(0.99, sum by (le) (rate(greptime_manifest_op_elapsed_bucket${dn()}[1m])))`,
-      'manifest_p99'
-    ),
-    wrapMarker(
-      'sum(rate(greptime_flow_batching_engine_query_time_secs_sum[1m])) / sum(rate(greptime_flow_batching_engine_query_time_secs_count[1m]))',
-      'flow_p99'
-    ),
-  ].join(' or ')
+  // Latency P99 histograms & ratio queries run individually (never `or`-chained across tables)
+  // to stay compatible with GreptimeDB v1.0–v1.1 PromQL planner (pre-#8504) and schema races.
+  const latencyTasks: Array<() => Promise<PromVectorSample[]>> = [
+    () =>
+      queryPromInstant(
+        `histogram_quantile(0.99, sum by (le) (rate(greptime_servers_http_requests_elapsed_bucket${fe(
+          'path!~"/health|/metrics|/config"'
+        )}[1m])))`,
+        db
+      ),
+    () =>
+      queryPromInstant(
+        `histogram_quantile(0.99, sum by (le) (rate(greptime_servers_grpc_db_request_elapsed_bucket${fe()}[1m])))`,
+        db
+      ),
+    () =>
+      queryPromInstant(
+        `histogram_quantile(0.99, sum by (le) (rate(greptime_servers_grpc_requests_elapsed_bucket${fe(
+          'path!~"/greptime.v1.HealthCheck.*|/greptime.v1.flow.*"'
+        )}[1m])))`,
+        db
+      ),
+    () =>
+      queryPromInstant(
+        `histogram_quantile(0.99, sum by (le) (rate(greptime_meta_cache_container_load_cache_bucket${fe(
+          'name=~"table_route_cache|partition_info_cache|table_info_cache|table_cache"'
+        )}[1m])))`,
+        db
+      ),
+    () =>
+      queryPromInstant(
+        `histogram_quantile(0.99, sum by (le) (rate(greptime_catalog_kv_get_remote_bucket${fe()}[1m])))`,
+        db
+      ),
+    () =>
+      queryPromInstant(
+        `histogram_quantile(0.99, sum by (le) (rate(greptime_mito_read_stage_elapsed_bucket${dn(
+          'stage="scan"'
+        )}[1m])))`,
+        db
+      ),
+    () =>
+      queryPromInstant(
+        `histogram_quantile(0.99, sum by (le) (rate(raft_engine_sync_log_duration_seconds_bucket${dn()}[1m])))`,
+        db
+      ),
+    () =>
+      queryPromInstant(
+        `histogram_quantile(0.99, sum by (le) (rate(greptime_manifest_op_elapsed_bucket${dn()}[1m])))`,
+        db
+      ),
+    () =>
+      queryPromInstant(
+        'sum(rate(greptime_flow_batching_engine_query_time_secs_sum[1m])) / sum(rate(greptime_flow_batching_engine_query_time_secs_count[1m]))',
+        db
+      ),
+    () =>
+      queryPromInstant(
+        `sum(rate(greptime_query_merge_scan_regions_sum${fe()}[1m])) / sum(rate(greptime_query_merge_scan_regions_count${fe()}[1m]))`,
+        db
+      ),
+    // Keep `greptime_query_remote_dyn_filter_update_rpc_total` isolated from `batchFrontendGauges`:
+    // its lazily-added `status` tag column can trigger a transient logical-vs-physical cache race
+    // in GreptimeDB v1.2–v1.4 multi-Frontend clusters (`No field named status.`).
+    () => queryPromInstant(`sum(rate(greptime_query_remote_dyn_filter_update_rpc_total${fe()}[1m]))`, db),
+  ]
 
-  const baseTasks: Array<() => Promise<PromVectorSample[]>> = [
-    () => queryPromInstant(batchScalarIngress, db),
-    () => queryPromInstant(batchFrontendGauges, db),
-    () => queryPromInstant(batchDatanodeScalars, db),
-    () => queryPromInstant(batchP99, db),
+  const baseVectorTasks: Array<() => Promise<PromVectorSample[]>> = [
+    ...latencyTasks,
     // Stage waterfalls
     () =>
       queryPromInstant(
@@ -395,61 +470,54 @@ export async function fetchPromQLTelemetry(
     () => queryPromInstant('sum by (direction) (rate(greptime_flow_processed_rows[1m]))', db),
   ]
 
-  // Cluster-only extra batches (zero overhead in standalone mode)
-  const batchMetasrv = [
-    wrapMarker(`sum(greptime_meta_heartbeat_connection_num${ms()})`, 'meta_hb_conn'),
-    wrapMarker(`sum(rate(greptime_meta_heartbeat_recv${ms()}[1m]))`, 'meta_hb_recv'),
-    wrapMarker(`sum(rate(greptime_meta_heartbeat_dropped${ms()}[1m]))`, 'meta_hb_drop'),
-    wrapMarker(
-      `histogram_quantile(0.99, sum by (le) (rate(greptime_meta_handler_execute_bucket${ms()}[1m])))`,
-      'meta_handler_p99'
-    ),
-    wrapMarker(`sum(greptime_meta_inactive_regions${ms()})`, 'meta_inactive'),
-    wrapMarker(`sum(rate(greptime_meta_region_migration_execute${ms()}[1m]))`, 'meta_mig_rate'),
-    wrapMarker(`sum(rate(greptime_meta_region_migration_fail${ms()}[1m]))`, 'meta_mig_fail'),
-    wrapMarker(`sum(rate(greptime_meta_kv_cache_hit${ms()}[1m]))`, 'meta_kv_hit'),
-    wrapMarker(`sum(rate(greptime_meta_kv_cache_miss${ms()}[1m]))`, 'meta_kv_miss'),
-    wrapMarker(
-      `histogram_quantile(0.99, sum by (le) (rate(greptime_meta_leader_cache_kv_load_bucket${ms()}[1m])))`,
-      'meta_load_p99'
-    ),
-    wrapMarker(`sum(greptime_metasrv_gc_candidate_regions${ms()})`, 'meta_gc_cand'),
-    wrapMarker(`sum(rate(greptime_metasrv_gc_failed_regions_total${ms()}[1m]))`, 'meta_gc_fail'),
-    wrapMarker(`sum(rate(greptime_region_balancer_actions_total${ms()}[1m]))`, 'meta_bal'),
-  ].join(' or ')
+  // Cluster-only flat scalar batches (zero overhead in standalone mode; no histograms or nested `or`)
+  const batchMetasrvItems: MarkedPromItem[] = [
+    { key: 'meta_hb_conn', expr: `sum(greptime_meta_heartbeat_connection_num${ms()})` },
+    { key: 'meta_hb_recv', expr: `sum(rate(greptime_meta_heartbeat_recv${ms()}[1m]))` },
+    { key: 'meta_hb_drop', expr: `sum(rate(greptime_meta_heartbeat_dropped${ms()}[1m]))` },
+    { key: 'meta_inactive', expr: `sum(greptime_meta_inactive_regions${ms()})` },
+    { key: 'meta_mig_rate', expr: `sum(rate(greptime_meta_region_migration_execute${ms()}[1m]))` },
+    { key: 'meta_mig_fail', expr: `sum(rate(greptime_meta_region_migration_fail${ms()}[1m]))` },
+    { key: 'meta_kv_hit', expr: `sum(rate(greptime_meta_kv_cache_hit${ms()}[1m]))` },
+    { key: 'meta_kv_miss', expr: `sum(rate(greptime_meta_kv_cache_miss${ms()}[1m]))` },
+    { key: 'meta_gc_cand', expr: `sum(greptime_metasrv_gc_candidate_regions${ms()})` },
+    { key: 'meta_gc_fail', expr: `sum(rate(greptime_metasrv_gc_failed_regions_total${ms()}[1m]))` },
+    { key: 'meta_bal', expr: `sum(rate(greptime_region_balancer_actions_total${ms()}[1m]))` },
+  ]
 
-  const batchClusterExtras = [
-    wrapMarker(
-      `histogram_quantile(0.99, sum by (le) (rate(greptime_grpc_region_request_bucket${fe()}[1m])))`,
-      'f9_p99'
-    ),
-    wrapMarker(`sum(rate(greptime_frontend_heartbeat_send_count${fe()}[1m]))`, 'f10_send'),
-    wrapMarker(`sum(rate(greptime_frontend_heartbeat_recv_count${fe('result!~"ok|success"')}[1m]))`, 'f10_fail'),
+  const batchClusterExtraItems: MarkedPromItem[] = [
+    { key: 'f10_send', expr: `sum(rate(greptime_frontend_heartbeat_send_count${fe()}[1m]))` },
+    { key: 'f10_fail', expr: `sum(rate(greptime_frontend_heartbeat_recv_count${fe('result!~"ok|success"')}[1m]))` },
     // `greptime_last_received_heartbeat_lease_elapsed` is recorded in milliseconds in GreptimeDB
-    wrapMarker(`max(greptime_last_received_heartbeat_lease_elapsed${dn()})`, 'd15_elapsed_ms'),
-    wrapMarker(
-      `sum(greptime_heartbeat_region_leases${dn('region_role="leader"')}) or sum(greptime_heartbeat_region_leases${dn(
-        'role="leader"'
-      )})`,
-      'd15_leader'
-    ),
-    wrapMarker(
-      `sum(greptime_heartbeat_region_leases${dn('region_role="follower"')}) or sum(greptime_heartbeat_region_leases${dn(
-        'role="follower"'
-      )})`,
-      'd15_follower'
-    ),
-    wrapMarker(`sum(greptime_lease_expired_region${dn()})`, 'd15_expired'),
-    wrapMarker('sum(greptime_compactor_running_jobs)', 'rc_running'),
-    wrapMarker('sum(greptime_compactor_max_background_jobs)', 'rc_max'),
-    wrapMarker('sum(greptime_compactor_queued_jobs)', 'rc_queued'),
-    wrapMarker('sum(rate(greptime_mito_remote_compaction_l0_input_bytes_total[1m]))', 'rc_l0_bps'),
-  ].join(' or ')
+    { key: 'd15_elapsed_ms', expr: `max(greptime_last_received_heartbeat_lease_elapsed${dn()})` },
+    { key: 'd15_leader', expr: `sum(greptime_heartbeat_region_leases${dn('region_role="leader"')})` },
+    { key: 'd15_leader_fb', expr: `sum(greptime_heartbeat_region_leases${dn('role="leader"')})` },
+    { key: 'd15_follower', expr: `sum(greptime_heartbeat_region_leases${dn('region_role="follower"')})` },
+    { key: 'd15_follower_fb', expr: `sum(greptime_heartbeat_region_leases${dn('role="follower"')})` },
+    { key: 'd15_expired', expr: `sum(greptime_lease_expired_region${dn()})` },
+    { key: 'rc_running', expr: 'sum(greptime_compactor_running_jobs)' },
+    { key: 'rc_max', expr: 'sum(greptime_compactor_max_background_jobs)' },
+    { key: 'rc_queued', expr: 'sum(greptime_compactor_queued_jobs)' },
+    { key: 'rc_l0_bps', expr: 'sum(rate(greptime_mito_remote_compaction_l0_input_bytes_total[1m]))' },
+  ]
 
-  const clusterTasks: Array<() => Promise<PromVectorSample[]>> = isCluster
+  const clusterVectorTasks: Array<() => Promise<PromVectorSample[]>> = isCluster
     ? [
-        () => queryPromInstant(batchMetasrv, db),
-        () => queryPromInstant(batchClusterExtras, db),
+        () =>
+          queryPromInstant(
+            `histogram_quantile(0.99, sum by (le) (rate(greptime_meta_handler_execute_bucket${ms()}[1m])))`,
+            db
+          ),
+        () =>
+          queryPromInstant(
+            `histogram_quantile(0.99, sum by (le) (rate(greptime_meta_leader_cache_kv_load_bucket${ms()}[1m])))`,
+            db
+          ),
+        () =>
+          queryPromInstant(
+            `histogram_quantile(0.99, sum by (le) (rate(greptime_grpc_region_request_bucket${fe()}[1m])))`,
+            db
+          ),
         () => queryPromInstant(`sum by (request_type) (rate(greptime_grpc_region_request_count${fe()}[1m]))`, db),
         () =>
           queryPromInstant(
@@ -479,13 +547,29 @@ export async function fetchPromQLTelemetry(
       ]
     : []
 
-  const allResults = await runWithConcurrency([...baseTasks, ...clusterTasks], 8)
+  const [m1, m2, m3, mm, me, allVectors] = await Promise.all([
+    queryPromMarkedBatch('scalar_ingress', batchScalarIngressItems, db),
+    queryPromMarkedBatch('frontend_gauges', batchFrontendGaugeItems, db),
+    queryPromMarkedBatch('datanode_scalars', batchDatanodeScalarItems, db),
+    isCluster ? queryPromMarkedBatch('metasrv', batchMetasrvItems, db) : Promise.resolve({} as Record<string, number>),
+    isCluster
+      ? queryPromMarkedBatch('cluster_extras', batchClusterExtraItems, db)
+      : Promise.resolve({} as Record<string, number>),
+    runWithConcurrency([...baseVectorTasks, ...clusterVectorTasks], 8),
+  ])
 
   const [
-    s1,
-    s2,
-    s3,
-    s4,
+    sHttpP99,
+    sGrpcP99,
+    sGrpcP99Fb,
+    sMetaLoadP99,
+    sMetaLoadP99Fb,
+    sMitoScanP99,
+    sWalP99,
+    sManifestP99,
+    sFlowP99,
+    sMsRegionsDiv,
+    sDynFilter,
     qStages,
     wStages,
     rStages,
@@ -502,14 +586,14 @@ export async function fetchPromQLTelemetry(
     odBytes,
     odQps,
     flowRows,
-  ] = allResults
-
-  const m1 = mapByMarker(s1)
-  const m2 = mapByMarker(s2)
-  const m3 = mapByMarker(s3)
-  const m4 = mapByMarker(s4)
+  ] = allVectors
 
   const g = (m: Record<string, number>, k: string) => (m[k] !== undefined ? m[k] : null)
+  const gFb = (m: Record<string, number>, primary: string, fallback: string) => g(m, primary) ?? g(m, fallback)
+  const sMs = (samples: PromVectorSample[]) => {
+    const v = scalarOf(samples)
+    return v !== null ? v * 1000 : null
+  }
 
   t.ingestRowsRate = g(m1, 'ingest_rows')
   t.prwSamplesRate = g(m1, 'prw_samples')
@@ -520,11 +604,11 @@ export async function fetchPromQLTelemetry(
   t.lokiLogsRate = g(m1, 'logs_loki')
   t.esDocsRate = g(m1, 'logs_es')
   t.httpQps = g(m1, 'http_qps')
-  t.grpcQps = g(m1, 'grpc_qps')
+  t.grpcQps = gFb(m1, 'grpc_qps', 'grpc_qps_fb')
   t.mysqlQps = g(m1, 'mysql_qps')
   t.pgQps = g(m1, 'pg_qps')
   t.httpSqlQps = g(m1, 'http_sql_qps')
-  t.promqlQps = g(m1, 'promql_qps')
+  t.promqlQps = gFb(m1, 'promql_qps', 'promql_qps_fb')
   t.grpcQueryQps = g(m1, 'grpc_qry_qps')
   t.serversErrorRate = g(m1, 'srv_err')
   t.http5xxRate = g(m1, 'http_5xx')
@@ -542,14 +626,14 @@ export async function fetchPromQLTelemetry(
   t.prwFlushFailuresRate = g(m2, 'prw_fail')
   t.hasPrwMetrics = t.prwPendingRows !== null || t.prwSamplesRate !== null
   t.bulkBytesRate = g(m2, 'bulk_bps')
-  t.autoDdlRate = g(m2, 'auto_ddl')
+  t.autoDdlRate = gFb(m2, 'auto_ddl', 'auto_ddl_fb')
   t.flowMirrorRate = g(m2, 'flow_mirror')
   t.queryMemUsageBytes = g(m2, 'qry_mem')
   t.queryMemRejectedRate = g(m2, 'qry_mem_rej')
-  t.mergeScanRegions = g(m2, 'ms_regions')
+  t.mergeScanRegions = scalarOf(sMsRegionsDiv) ?? g(m2, 'ms_regions_fb')
   t.mergeScanErrorsRate = g(m2, 'ms_err')
   t.pushdownFallbackErrorsRate = g(m2, 'fb_err')
-  t.dynFilterRate = g(m2, 'dyn_filter')
+  t.dynFilterRate = scalarOf(sDynFilter) ?? g(m2, 'dyn_filter_fb')
   t.f9MergeScanPollRate = g(m2, 'f9_poll_qps')
   const mcGet = m2.meta_cache_get ?? 0
   const mcMiss = m2.meta_cache_miss ?? 0
@@ -578,7 +662,7 @@ export async function fetchPromQLTelemetry(
   t.compactionMemLimitBytes = rawCompLim !== null && rawCompLim > 0 ? rawCompLim : null
   t.compactionFailureRate = g(m3, 'compact_fail')
   t.scanMemBytes = g(m3, 'scan_mem')
-  t.readRowsRate = g(m3, 'read_rows')
+  t.readRowsRate = gFb(m3, 'read_rows', 'read_rows_fb')
   t.mitoScanQps = g(m3, 'mito_scan_qps')
   t.scanRejectedRate = g(m3, 'scan_rej')
   t.scanExhaustedRate = g(m3, 'scan_exh')
@@ -591,13 +675,13 @@ export async function fetchPromQLTelemetry(
   t.flowDirtyWindows = g(m3, 'flow_dirty')
   t.flowErrorRate = g(m3, 'flow_err')
 
-  t.httpP99Ms = m4.http_p99 !== undefined ? m4.http_p99 * 1000 : null
-  t.grpcP99Ms = m4.grpc_p99 !== undefined ? m4.grpc_p99 * 1000 : null
-  t.catalogKvRemoteP99Ms = m4.meta_load_p99 !== undefined ? m4.meta_load_p99 * 1000 : null
-  t.mitoScanP99Ms = m4.mito_scan_p99 !== undefined ? m4.mito_scan_p99 * 1000 : null
-  t.walSyncP99Ms = m4.wal_p99 !== undefined ? m4.wal_p99 * 1000 : null
-  t.manifestP99Ms = m4.manifest_p99 !== undefined ? m4.manifest_p99 * 1000 : null
-  t.flowBatchQueryP99Ms = m4.flow_p99 !== undefined ? m4.flow_p99 * 1000 : null
+  t.httpP99Ms = sMs(sHttpP99)
+  t.grpcP99Ms = sMs(sGrpcP99) ?? sMs(sGrpcP99Fb)
+  t.catalogKvRemoteP99Ms = sMs(sMetaLoadP99) ?? sMs(sMetaLoadP99Fb)
+  t.mitoScanP99Ms = sMs(sMitoScanP99)
+  t.walSyncP99Ms = sMs(sWalP99)
+  t.manifestP99Ms = sMs(sManifestP99)
+  t.flowBatchQueryP99Ms = sMs(sFlowP99)
 
   const secMapToMs = (raw: Record<string, number>) => {
     const out: Record<string, number> = {}
@@ -652,10 +736,11 @@ export async function fetchPromQLTelemetry(
   if (hasIn) t.flowInRowsRate = fIn
   if (hasOut) t.flowOutRowsRate = fOut
 
-  if (isCluster && allResults.length >= baseTasks.length + 11) {
+  if (isCluster && allVectors.length >= baseVectorTasks.length + 12) {
     const [
-      sMeta,
-      sExtras,
+      sMetaHandlerP99,
+      sMetaLeaderLoadP99,
+      sF9P99,
       sF9Types,
       sD1Types,
       sD1P99,
@@ -665,15 +750,12 @@ export async function fetchPromQLTelemetry(
       sPerNodeReqMem,
       sPerNodeErr,
       sPerNodeWait,
-    ] = allResults.slice(baseTasks.length)
-
-    const mm = mapByMarker(sMeta)
-    const me = mapByMarker(sExtras)
+    ] = allVectors.slice(baseVectorTasks.length)
 
     t.metaHbConns = g(mm, 'meta_hb_conn')
     t.metaHbRecvRate = g(mm, 'meta_hb_recv')
     t.metaHbDroppedRate = g(mm, 'meta_hb_drop')
-    t.metaHandlerP99Ms = mm.meta_handler_p99 !== undefined ? mm.meta_handler_p99 * 1000 : null
+    t.metaHandlerP99Ms = sMs(sMetaHandlerP99)
     t.metaInactiveRegions = g(mm, 'meta_inactive')
     t.metaMigrationRate = g(mm, 'meta_mig_rate')
     t.metaMigrationFailRate = g(mm, 'meta_mig_fail')
@@ -682,18 +764,18 @@ export async function fetchPromQLTelemetry(
     if (kvHit + kvMiss > 0) {
       t.metaKvCacheHitPct = (kvHit / (kvHit + kvMiss)) * 100
     }
-    t.metaLeaderCacheLoadP99Ms = mm.meta_load_p99 !== undefined ? mm.meta_load_p99 * 1000 : null
+    t.metaLeaderCacheLoadP99Ms = sMs(sMetaLeaderLoadP99)
     t.metaGcCandidateRegions = g(mm, 'meta_gc_cand')
     t.metaGcFailedRate = g(mm, 'meta_gc_fail')
     t.metaBalancerActionsRate = g(mm, 'meta_bal')
 
     t.f9GrpcQpsByType = mapByLabel(sF9Types, 'request_type')
-    t.f9GrpcP99Ms = me.f9_p99 !== undefined ? me.f9_p99 * 1000 : null
+    t.f9GrpcP99Ms = sMs(sF9P99)
     t.f10HbSendRate = g(me, 'f10_send')
     t.f10HbRecvFailRate = g(me, 'f10_fail')
     t.d15LeaseElapsedSec = me.d15_elapsed_ms !== undefined ? me.d15_elapsed_ms / 1000 : null
-    t.d15LeaderLeases = g(me, 'd15_leader')
-    t.d15FollowerLeases = g(me, 'd15_follower')
+    t.d15LeaderLeases = gFb(me, 'd15_leader', 'd15_leader_fb')
+    t.d15FollowerLeases = gFb(me, 'd15_follower', 'd15_follower_fb')
     t.d15ExpiredRegions = g(me, 'd15_expired')
     t.compactorRunningJobs = g(me, 'rc_running')
     t.compactorMaxJobs = g(me, 'rc_max')
@@ -715,22 +797,13 @@ export async function fetchPromQLTelemetry(
   return t
 }
 
-/** Fetch 1h historical trend points via PromQL `query_range` for L3 Drawer. */
-export async function fetchPromQLModuleTrend(
-  moduleId: string,
-  db: string,
-  pinnedPromMatch?: string | null
+async function queryPromRange(
+  query: string,
+  startSec: number,
+  endSec: number,
+  stepSec: number,
+  db: string
 ): Promise<TrendPoint[]> {
-  const spec = MODULE_SPECS[moduleId]
-  if (!spec?.promql) return []
-  const firstExpr = spec.promql.split('\n')[0].trim()
-  if (!firstExpr || firstExpr.toUpperCase().startsWith('SELECT')) return []
-
-  const nodeFrag = buildNodeMatcherFragment(pinnedPromMatch)
-  const query = nodeFrag ? injectNodeSelectorIntoExpr(firstExpr, nodeFrag) : firstExpr
-
-  const endSec = Math.floor(Date.now() / 1000)
-  const startSec = endSec - 3600
   try {
     const res: any = await axios.get(`${PROM_BASE}/query_range`, {
       suppressErrorToast: true,
@@ -739,7 +812,7 @@ export async function fetchPromQLModuleTrend(
         query,
         start: String(startSec),
         end: String(endSec),
-        step: '60',
+        step: String(stepSec),
         db,
       },
     })
@@ -760,4 +833,32 @@ export async function fetchPromQLModuleTrend(
   } catch {
     return []
   }
+}
+
+/**
+ * Fetch historical trend points via PromQL `query_range` for L3 Drawer.
+ * Starts with 1h @ 60s step, and automatically falls back to a fine-grained
+ * 10m @ 10s step window on newly started clusters with < 2 points in the 1h view.
+ */
+export async function fetchPromQLModuleTrend(
+  moduleId: string,
+  db: string,
+  pinnedPromMatch?: string | null
+): Promise<TrendPoint[]> {
+  const spec = MODULE_SPECS[moduleId]
+  if (!spec?.promql) return []
+  const firstExpr = spec.promql.split('\n')[0].trim()
+  if (!firstExpr || firstExpr.toUpperCase().startsWith('SELECT')) return []
+
+  const nodeFrag = buildNodeMatcherFragment(pinnedPromMatch)
+  const query = nodeFrag ? injectNodeSelectorIntoExpr(firstExpr, nodeFrag) : firstExpr
+
+  const endSec = Math.floor(Date.now() / 1000)
+  const oneHourPoints = await queryPromRange(query, endSec - 3600, endSec, 60, db)
+  if (oneHourPoints.length >= 2) {
+    return oneHourPoints
+  }
+
+  const finePoints = await queryPromRange(query, endSec - 600, endSec, 10, db)
+  return finePoints.length >= oneHourPoints.length ? finePoints : oneHourPoints
 }
