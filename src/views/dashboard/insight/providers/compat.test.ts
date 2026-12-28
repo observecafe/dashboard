@@ -662,6 +662,40 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
     expect(await p.sample()).toBe(true)
     expect(p.extractTelemetry().opendalScheme).toBe('s3')
   })
+
+  it('excludes virtual information_schema misses on table_cache/table_name_cache from metaCacheHitPct', async () => {
+    const p = new DirectMetricsProvider()
+    const nowSpy = vi.spyOn(Date, 'now')
+    const baseMs = 1_750_000_000_000
+    vi.spyOn(axios, 'get')
+      .mockResolvedValueOnce(
+        [
+          'greptime_meta_cache_container_cache_get{name="table_cache"} 100',
+          'greptime_meta_cache_container_cache_miss{name="table_cache"} 100',
+          'greptime_meta_cache_container_cache_get{name="table_name_cache"} 100',
+          'greptime_meta_cache_container_cache_miss{name="table_name_cache"} 100',
+          'greptime_meta_cache_container_cache_get{name="table_route_cache"} 200',
+          'greptime_meta_cache_container_cache_miss{name="table_route_cache"} 2',
+        ].join('\n') as any
+      )
+      .mockResolvedValueOnce(
+        [
+          'greptime_meta_cache_container_cache_get{name="table_cache"} 180',
+          'greptime_meta_cache_container_cache_miss{name="table_cache"} 180',
+          'greptime_meta_cache_container_cache_get{name="table_name_cache"} 180',
+          'greptime_meta_cache_container_cache_miss{name="table_name_cache"} 180',
+          'greptime_meta_cache_container_cache_get{name="table_route_cache"} 300',
+          'greptime_meta_cache_container_cache_miss{name="table_route_cache"} 4',
+        ].join('\n') as any
+      )
+    nowSpy.mockReturnValue(baseMs)
+    await p.sample()
+    nowSpy.mockReturnValue(baseMs + 10_000)
+    await p.sample()
+    const t = p.extractTelemetry()
+    expect(t.metaCacheHitPct).toBeCloseTo(98, 1)
+    expect(t.metaCacheLookupRate).toBeCloseTo(10, 1)
+  })
 })
 
 describe('GitHub version tag link helper', () => {
