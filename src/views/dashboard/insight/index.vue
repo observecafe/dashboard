@@ -167,23 +167,8 @@
                 <span class="process-host__prefix">Host</span>
                 {{ processHostLabel }}
               </span>
-              <span class="process-meta tabular">
-                <template v-if="normalizedVersionTag">
-                  <a
-                    v-if="versionReleaseUrl"
-                    :href="versionReleaseUrl"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="insight-gh-link"
-                    :title="`GitHub Release ${normalizedVersionTag}`"
-                  >
-                    {{ normalizedVersionTag }}
-                  </a>
-                  <span v-else>{{ normalizedVersionTag }}</span>
-                </template>
-                <template v-if="snapshot.process.uptime">
-                  · {{ $t('insight.process.uptime') }} <strong>{{ snapshot.process.uptime }}</strong>
-                </template>
+              <span v-if="snapshot.process.uptime" class="process-meta tabular">
+                · {{ $t('insight.process.uptime') }} <strong>{{ snapshot.process.uptime }}</strong>
               </span>
               <span
                 v-if="fdLevel >= 3"
