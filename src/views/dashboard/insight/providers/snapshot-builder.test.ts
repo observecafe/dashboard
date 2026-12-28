@@ -349,4 +349,35 @@ describe('buildInsightSnapshot (Standalone mode)', () => {
     expect(snap.details.ingress_error.some((r) => r.label === 'User Error Rate (Total)')).toBe(true)
     expect(snap.details.storage_wcache.some((r) => r.label === 'Local Write Cache Used')).toBe(true)
   })
+
+  it('guards F8 Meta Cache against low-volume cold-start false alerts while alerting under real load', () => {
+    const info = makeBaseInfo()
+    const cold = createEmptyTelemetry()
+    cold.metaCacheHitPct = 19
+    cold.metaCacheLookupRate = 1.2
+    const coldSnap = buildInsightSnapshot({
+      telemetry: cold,
+      info,
+      limits: { writeBufferMB: null, queryMemoryMB: null, scanMemoryMB: null, writeCacheGB: null },
+      activeSource: 'metrics',
+      sampleCount: 3,
+      isSamplingRates: false,
+    })
+    expect(coldSnap.frontend.f8.level).toBeLessThan(3)
+    expect(coldSnap.alerts.some((a) => a.cardId === 'card-F8')).toBe(false)
+
+    const busy = createEmptyTelemetry()
+    busy.metaCacheHitPct = 19
+    busy.metaCacheLookupRate = 18
+    const busySnap = buildInsightSnapshot({
+      telemetry: busy,
+      info,
+      limits: { writeBufferMB: null, queryMemoryMB: null, scanMemoryMB: null, writeCacheGB: null },
+      activeSource: 'metrics',
+      sampleCount: 3,
+      isSamplingRates: false,
+    })
+    expect(busySnap.frontend.f8.level).toBe(4)
+    expect(busySnap.alerts.some((a) => a.cardId === 'card-F8' && a.level === 4)).toBe(true)
+  })
 })

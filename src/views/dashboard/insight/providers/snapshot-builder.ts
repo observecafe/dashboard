@@ -752,9 +752,19 @@ export function buildInsightSnapshot(params: {
     { label: 'Dynamic Filter RPCs', value: formatRate(t.dynFilterRate) },
   ]
 
-  // F8 Metadata Cache (cap cold-start cache-hit degradation at L4 like D11/M4; reserve L5 for latency/errors)
+  // F8 Metadata Cache (cap cold-start cache-hit degradation at L4 and ignore low-volume < 5/s lookups)
   const effectiveMetaHitPct = t.metaCacheHitPct ?? t.pipelineCacheHitPct
-  const rawF8MetaLvl = getLevelHigherBetter(effectiveMetaHitPct, { low: 92, normal: 80, warn: 65, high: 45 })
+  const metaLowVolume =
+    t.metaCacheHitPct !== null
+      ? t.metaCacheLookupRate !== null && t.metaCacheLookupRate < 5
+      : t.pipelineCacheLookupRate !== null && t.pipelineCacheLookupRate < 2
+  let rawF8MetaLvl: WatermarkLevel
+  if (metaLowVolume) {
+    rawF8MetaLvl =
+      effectiveMetaHitPct !== null && effectiveMetaHitPct >= 80 ? 2 : levelByActivity(effectiveMetaHitPct !== null, 1)
+  } else {
+    rawF8MetaLvl = getLevelHigherBetter(effectiveMetaHitPct, { low: 92, normal: 80, warn: 65, high: 45 })
+  }
   const rawF8OtlpLvl = getLevelHigherBetter(t.otlpAuxCacheHitPct, { low: 92, normal: 80, warn: 65, high: 45 })
   const f8Level = maxLevel(
     rawF8MetaLvl === 5 ? 4 : rawF8MetaLvl,

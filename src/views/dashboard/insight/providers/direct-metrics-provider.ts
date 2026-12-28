@@ -565,6 +565,7 @@ export class DirectMetricsProvider {
     const metaCacheMiss = b.getCounterRate('greptime_meta_cache_container_cache_miss')
     if (metaCacheGet && metaCacheGet > 0) {
       t.metaCacheHitPct = Math.max(0, Math.min(100, ((metaCacheGet - (metaCacheMiss ?? 0)) / metaCacheGet) * 100))
+      t.metaCacheLookupRate = metaCacheGet
     }
 
     // F5 Operator

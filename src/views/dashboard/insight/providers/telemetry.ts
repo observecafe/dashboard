@@ -72,6 +72,7 @@ export interface TelemetryMetrics {
   pipelineCacheLookupRate: number | null
   otlpAuxCacheHitPct: number | null
   metaCacheHitPct: number | null
+  metaCacheLookupRate: number | null
   catalogKvRemoteP99Ms: number | null
 
   // F5 Operator
@@ -276,6 +277,7 @@ export function createEmptyTelemetry(): TelemetryMetrics {
     pipelineCacheLookupRate: null,
     otlpAuxCacheHitPct: null,
     metaCacheHitPct: null,
+    metaCacheLookupRate: null,
     catalogKvRemoteP99Ms: null,
     bulkBytesRate: null,
     bulkRowsRate: null,
