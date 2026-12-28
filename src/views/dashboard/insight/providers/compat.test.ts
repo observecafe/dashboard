@@ -674,6 +674,8 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
           'greptime_meta_cache_container_cache_miss{name="table_cache"} 100',
           'greptime_meta_cache_container_cache_get{name="table_name_cache"} 100',
           'greptime_meta_cache_container_cache_miss{name="table_name_cache"} 100',
+          'greptime_meta_cache_container_cache_get{name="table_schema_name_cache"} 40',
+          'greptime_meta_cache_container_cache_miss{name="table_schema_name_cache"} 40',
           'greptime_meta_cache_container_cache_get{name="table_route_cache"} 200',
           'greptime_meta_cache_container_cache_miss{name="table_route_cache"} 2',
         ].join('\n') as any
@@ -684,6 +686,8 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
           'greptime_meta_cache_container_cache_miss{name="table_cache"} 180',
           'greptime_meta_cache_container_cache_get{name="table_name_cache"} 180',
           'greptime_meta_cache_container_cache_miss{name="table_name_cache"} 180',
+          'greptime_meta_cache_container_cache_get{name="table_schema_name_cache"} 80',
+          'greptime_meta_cache_container_cache_miss{name="table_schema_name_cache"} 80',
           'greptime_meta_cache_container_cache_get{name="table_route_cache"} 300',
           'greptime_meta_cache_container_cache_miss{name="table_route_cache"} 4',
         ].join('\n') as any

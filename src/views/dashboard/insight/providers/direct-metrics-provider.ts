@@ -561,8 +561,8 @@ export class DirectMetricsProvider {
       b.getHistogramQuantile('greptime_catalog_kv_get_remote', 0.99) ??
         b.getHistogramQuantile('greptime_meta_cache_container_load_cache', 0.99)
     )
-    // Exclude table_cache / table_name_cache which record 100% misses on virtual information_schema.* queries
-    const metaCacheFilter = { name: /^(?!table_cache$|table_name_cache$).+$/ }
+    // Exclude virtual-table/schema lookup caches that record misses on Dashboard's own information_schema.* polling
+    const metaCacheFilter = { name: /^(?!table_cache$|table_name_cache$|table_schema_name_cache$|schema_cache$).+$/ }
     const metaCacheGet = b.getCounterRate('greptime_meta_cache_container_cache_get', metaCacheFilter)
     const metaCacheMiss = b.getCounterRate('greptime_meta_cache_container_cache_miss', metaCacheFilter)
     if (metaCacheGet && metaCacheGet > 0) {
