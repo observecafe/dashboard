@@ -344,7 +344,7 @@
       >
         <div class="inline-bar d13-bar tabular">
           <span class="card-title">
-            D13 Access Layer · OpenDAL
+            {{ $t('insight.card.d13') }}
             <span v-if="data.d13.scheme" class="tag-write" style="margin-left: 4px">{{ data.d13.scheme }}</span>
           </span>
           <div class="inline-bar__items d13-bar__items">
