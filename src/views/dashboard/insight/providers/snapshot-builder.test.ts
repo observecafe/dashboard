@@ -380,4 +380,30 @@ describe('buildInsightSnapshot (Standalone mode)', () => {
     expect(busySnap.frontend.f8.level).toBe(4)
     expect(busySnap.alerts.some((a) => a.cardId === 'card-F8' && a.level === 4)).toBe(true)
   })
+
+  it('pushes top-bar Locate alerts for process CPU, Memory, Open FDs, and Idle Threads exhaustion', () => {
+    const info = makeBaseInfo({
+      cpuUsedMillicores: 3600,
+      cpuTotalMillicores: 4000, // 90% -> L4
+      memUsedBytes: 920 * 1024 ** 2,
+      memTotalBytes: 1000 * 1024 ** 2, // 92% -> L4/L5
+    })
+    const t = createEmptyTelemetry()
+    t.openFds = 240
+    t.maxFds = 256 // 93.75% -> L4/L5
+    t.threadsAlive = 32
+    t.threadsIdle = 2 // 6.25% -> L5
+    const snap = buildInsightSnapshot({
+      telemetry: t,
+      info,
+      limits: { writeBufferMB: null, queryMemoryMB: null, scanMemoryMB: null, writeCacheGB: null },
+      activeSource: 'metrics',
+      sampleCount: 3,
+      isSamplingRates: false,
+    })
+    expect(snap.alerts.some((a) => a.cardId === 'process-cpu' && a.level >= 4)).toBe(true)
+    expect(snap.alerts.some((a) => a.cardId === 'process-mem' && a.level >= 4)).toBe(true)
+    expect(snap.alerts.some((a) => a.cardId === 'process-fds' && a.level >= 4)).toBe(true)
+    expect(snap.alerts.some((a) => a.cardId === 'process-threads' && a.level === 5)).toBe(true)
+  })
 })

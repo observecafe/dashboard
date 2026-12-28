@@ -186,7 +186,12 @@
             </div>
 
             <div class="process-resources">
-              <div class="res-clickable" @click="openModuleDrawer('host_resources')">
+              <div
+                id="process-cpu"
+                class="res-clickable"
+                :class="{ 'res-flashing': flashingCardId === 'process-cpu' }"
+                @click="openModuleDrawer('host_resources')"
+              >
                 <WatermarkRing
                   :label="$t('insight.process.cpu')"
                   :percent="snapshot.process.cpuPct"
@@ -195,10 +200,15 @@
                 />
               </div>
 
-              <div class="res-bar-box res-clickable" @click="openModuleDrawer('process_memory')">
+              <div
+                id="process-mem"
+                class="res-bar-box res-clickable"
+                :class="{ 'res-flashing': flashingCardId === 'process-mem' }"
+                @click="openModuleDrawer('process_memory')"
+              >
                 <div class="res-bar-head tabular">
                   <span class="res-label">{{ $t('insight.process.memory') }}</span>
-                  <span class="res-val">
+                  <span class="res-val" :style="memLevel >= 3 ? { color: WATERMARK_STYLES[memLevel].text } : undefined">
                     {{
                       snapshot.process.memTotalBytes
                         ? `${formatBytes(snapshot.process.memUsedBytes)} / ${formatBytes(
@@ -251,6 +261,7 @@
                 v-if="snapshot.process.openFds !== null"
                 id="process-fds"
                 class="res-bar-box res-bar-box--fd res-clickable"
+                :class="{ 'res-flashing': flashingCardId === 'process-fds' }"
                 @click="openModuleDrawer('process_fds')"
               >
                 <div class="res-bar-head tabular">
@@ -268,7 +279,12 @@
                 </div>
               </div>
 
-              <div class="res-bar-box res-bar-box--sm res-clickable" @click="openModuleDrawer('D16')">
+              <div
+                id="process-threads"
+                class="res-bar-box res-bar-box--sm res-clickable"
+                :class="{ 'res-flashing': flashingCardId === 'process-threads' }"
+                @click="openModuleDrawer('D16')"
+              >
                 <div class="res-bar-head tabular">
                   <span class="res-label">{{ $t('insight.process.threads') }}</span>
                   <span class="res-val" :style="{ color: WATERMARK_STYLES[thrLevel].text }">
@@ -1014,10 +1030,16 @@
     cursor: pointer;
     border-radius: var(--gpt-radius-sm);
     padding: 2px 5px;
-    transition: background-color 0.15s ease;
+    transition: background-color 0.15s ease, box-shadow 0.15s ease;
 
     &:hover {
       background: var(--gpt-nav-active-bg);
+    }
+
+    &.res-flashing {
+      outline: 2px solid var(--gpt-main-purple, #702fed);
+      outline-offset: 2px;
+      box-shadow: 0 0 0 4px rgba(112, 47, 237, 0.2);
     }
   }
 

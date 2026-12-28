@@ -297,6 +297,16 @@ export function buildInsightSnapshot(params: {
     })
     .filter((p) => p.alive > 0)
 
+  const cpuLvl = getLevelHigherWorse(cpuPct)
+  if (cpuLvl >= 3) {
+    pushAlert(cpuLvl, 'process-cpu', 'host_resources', `Process CPU ${formatPercent(cpuPct, 0)}`)
+  }
+
+  const memLvl = getLevelHigherWorse(memPct)
+  if (memLvl >= 3) {
+    pushAlert(memLvl, 'process-mem', 'process_memory', `Memory ${formatPercent(memPct, 0)}`)
+  }
+
   const fdPct = t.openFds !== null && t.maxFds && t.maxFds > 0 ? Math.min(100, (t.openFds / t.maxFds) * 100) : null
   const fdLvl = getLevelHigherWorse(fdPct)
   if (fdLvl >= 3) {
@@ -304,6 +314,9 @@ export function buildInsightSnapshot(params: {
   }
 
   const thrLvl = getLevelHigherBetter(threadsIdlePct, { low: 60, normal: 35, warn: 20, high: 10 })
+  if (thrLvl >= 3) {
+    pushAlert(thrLvl, 'process-threads', 'D16', `Idle Threads ${formatPercent(threadsIdlePct, 0)}`)
+  }
 
   const versionTag = normalizeVersionTag(info.version)
   const cpuDetailVal =
