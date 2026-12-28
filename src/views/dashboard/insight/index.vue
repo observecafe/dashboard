@@ -67,7 +67,17 @@
           <strong v-else class="insight-status-bar__ver">GreptimeDB {{ normalizedVersionTag }}</strong>
           <span class="status-sep">·</span>
         </template>
-        <span>{{ activeSourceLabel }}</span>
+        <a
+          v-if="snapshot.activeSource === 'metrics'"
+          :href="metricsEndpointUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="insight-gh-link"
+          :title="metricsEndpointUrl"
+        >
+          {{ activeSourceLabel }}
+        </a>
+        <span v-else>{{ activeSourceLabel }}</span>
         <template v-if="snapshot.activeSource === 'metrics'">
           <span class="status-sep">·</span>
           <span>{{ $t('insight.source.samples', { count: snapshot.sampleCount }) }}</span>
@@ -394,6 +404,10 @@
   )
   const normalizedVersionTag = computed(() => normalizeVersionTag(snapshot.value?.process.version))
   const versionReleaseUrl = computed(() => buildGreptimeReleaseUrl(snapshot.value?.process.version))
+  const metricsEndpointUrl = computed(() => {
+    const base = (appStore.host || window.location.origin).trim().replace(/\/+$/, '')
+    return `${base}/metrics`
+  })
 
   const activeSourceLabel = computed(() => {
     const src = snapshot.value?.activeSource
