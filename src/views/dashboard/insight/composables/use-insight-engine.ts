@@ -52,7 +52,7 @@ export default function useInsightEngine() {
       limits: settings.limits,
       activeSource: resolvedSource.value,
       sampleCount: directProvider.sampleCount,
-      isSamplingRates: resolvedSource.value === 'metrics' && directProvider.sampleCount < 2,
+      isSamplingRates: resolvedSource.value === 'metrics' && !directProvider.hasDelta,
     })
   }
 
@@ -69,17 +69,25 @@ export default function useInsightEngine() {
   function scheduleNext() {
     clearTimer()
     if (isDisposed || document.hidden) return
-    if (settings.refreshIntervalMs <= 0) return
     // Do not continuously poll when connected to a distributed cluster (handled by standalone Cluster Insight app)
     if (lastInfo?.deployMode === 'cluster') return
 
-    // Fast 2-second second sample on /metrics so rates appear immediately
-    const delay =
-      resolvedSource.value === 'metrics' && directProvider.sampleCount === 1 ? 2000 : settings.refreshIntervalMs
+    // Fast 2-second second sample when only 1 frame is buffered (no delta yet),
+    // even if paused, so initial loads never stall on "Sampling first delta...".
+    const needsSecondFrame =
+      resolvedSource.value === 'metrics' && directProvider.sampleCount > 0 && !directProvider.hasDelta
+    if (needsSecondFrame) {
+      pollTimer = setTimeout(() => {
+        tick()
+      }, 2000)
+      return
+    }
+
+    if (settings.refreshIntervalMs <= 0) return
 
     pollTimer = setTimeout(() => {
       tick()
-    }, delay)
+    }, settings.refreshIntervalMs)
   }
 
   tick = async (): Promise<void> => {

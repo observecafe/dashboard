@@ -8,7 +8,22 @@ import { createEmptyTelemetry, type TelemetryMetrics } from './telemetry'
 export const TREND_WINDOW_MS = 2 * 60 * 60 * 1000
 export const MIN_TREND_POINTS = 60
 export const MAX_TREND_POINTS = 1440
+export const BASELINE_MAX_AGE_MS = 5 * 60 * 1000
+const BASELINE_MAX_BYTES = 1_000_000
 const TREND_STORAGE_PREFIX = 'greptimedb_insight_trends_v1:'
+const BASELINE_STORAGE_PREFIX = 'greptimedb_insight_baseline_v1:'
+
+function stripPrometheusComments(text: string): string {
+  const out: string[] = []
+  const lines = text.split('\n')
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim()
+    if (line && !line.startsWith('#')) {
+      out.push(line)
+    }
+  }
+  return out.join('\n')
+}
 
 /**
  * Compute adaptive per-module trend point capacity for a 2-hour observation window:
@@ -78,6 +93,7 @@ export class DirectMetricsProvider {
     this.trends.clear()
     this.totalSamples = 0
     this.available = null
+    this.hydrateBaselineFromSession()
     this.hydrateTrendsFromSession()
   }
 
@@ -98,11 +114,17 @@ export class DirectMetricsProvider {
     this.available = null
     if (clearSessionStorage && this.hostKey) {
       removeKey(`${TREND_STORAGE_PREFIX}${this.hostKey}`, sessionStore())
+      removeKey(`${BASELINE_STORAGE_PREFIX}${this.hostKey}`, sessionStore())
     }
   }
 
   get sampleCount(): number {
     return this.totalSamples
+  }
+
+  /** True once at least 2 frames exist (hydrated baseline + live sample, or 2 live samples). */
+  get hasDelta(): boolean {
+    return this.buffer.length >= 2
   }
 
   get isAvailable(): boolean | null {
@@ -124,6 +146,7 @@ export class DirectMetricsProvider {
       this.available = true
       this.recordModuleTrends(now)
       this.persistTrendsToSession()
+      this.persistBaselineToSession(now, text)
       return true
     } catch {
       this.available = false
@@ -199,6 +222,31 @@ export class DirectMetricsProvider {
       existing.push({ ts: now, value: roundTrendValue(val) })
       this.trends.set(spec.id, this.pruneSeries(existing, now))
     })
+  }
+
+  private hydrateBaselineFromSession(): void {
+    if (!this.hostKey) return
+    const stored = readJSON<{ ts: number; text: string }>(`${BASELINE_STORAGE_PREFIX}${this.hostKey}`, sessionStore())
+    if (!stored || typeof stored.ts !== 'number' || typeof stored.text !== 'string') return
+    const age = Date.now() - stored.ts
+    if (age < 0 || age > BASELINE_MAX_AGE_MS) {
+      removeKey(`${BASELINE_STORAGE_PREFIX}${this.hostKey}`, sessionStore())
+      return
+    }
+    const parsed = parsePrometheusText(stored.text, stored.ts)
+    if (parsed.metrics.size > 0) {
+      this.buffer.push(parsed)
+    }
+  }
+
+  private persistBaselineToSession(ts: number, rawText: string): void {
+    if (!this.hostKey) return
+    const compact = stripPrometheusComments(rawText)
+    if (!compact || compact.length > BASELINE_MAX_BYTES) {
+      removeKey(`${BASELINE_STORAGE_PREFIX}${this.hostKey}`, sessionStore())
+      return
+    }
+    writeJSON(`${BASELINE_STORAGE_PREFIX}${this.hostKey}`, { ts, text: compact }, sessionStore())
   }
 
   private hydrateTrendsFromSession(): void {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import axios from 'axios'
 import { isUnsupportedSqlError } from '@/api/insight'
 import {
+  BASELINE_MAX_AGE_MS,
   computeAdaptiveTrendCap,
   DirectMetricsProvider,
   parseRunningConfigLimits,
@@ -369,6 +370,42 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
     expect(t.gcRefFileCount).toBe(24)
     expect(t.workloadSchedulerEnabled).toBe(true)
     expect(t.workloadSchedulerQueuedByWorkload.query).toBe(4)
+  })
+
+  it('hydrates cached baseline frame on page reload for instant first-sample delta rates and expires after 5m', async () => {
+    const baseMs = 1_700_000_000_000
+    const nowSpy = vi.spyOn(Date, 'now')
+    const p1 = new DirectMetricsProvider()
+    p1.attachHost('http://localhost:4000')
+
+    vi.spyOn(axios, 'get')
+      .mockResolvedValueOnce(
+        '# HELP greptime_table_operator_ingest_rows rows\n# TYPE greptime_table_operator_ingest_rows counter\ngreptime_table_operator_ingest_rows 100\n' as any
+      )
+      .mockResolvedValueOnce('greptime_table_operator_ingest_rows 400\n' as any)
+      .mockResolvedValueOnce('greptime_table_operator_ingest_rows 900\n' as any)
+
+    nowSpy.mockReturnValue(baseMs)
+    await p1.sample()
+    expect(p1.hasDelta).toBe(false)
+
+    // Simulate F5 reload 10s later: baseline frame hydrates, so the very first sample yields delta rates!
+    nowSpy.mockReturnValue(baseMs + 10_000)
+    const reloaded = new DirectMetricsProvider()
+    reloaded.attachHost('http://localhost:4000')
+    expect(reloaded.hasDelta).toBe(false) // 1 hydrated frame so far
+    await reloaded.sample()
+    expect(reloaded.sampleCount).toBe(1)
+    expect(reloaded.hasDelta).toBe(true)
+    expect(reloaded.extractTelemetry().ingestRowsRate).toBeCloseTo(30, 1) // (400-100)/10s
+
+    // Simulate reload after BASELINE_MAX_AGE_MS (5 min): stale baseline discarded cleanly
+    nowSpy.mockReturnValue(baseMs + 10_000 + BASELINE_MAX_AGE_MS + 1000)
+    const expired = new DirectMetricsProvider()
+    expired.attachHost('http://localhost:4000')
+    await expired.sample()
+    expect(expired.hasDelta).toBe(false)
+    expect(expired.extractTelemetry().ingestRowsRate).toBeNull()
   })
 })
 
