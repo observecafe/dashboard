@@ -55,3 +55,37 @@ Sortable & searchable 18-Datanode comparison drawer (`NodeMatrixDrawer`) automat
 In Standalone mode, all cluster-only modules stay hidden and clicking **Detect from `/config`** automatically fills reference limits (`writeBufferMB` & `cache_capacity`):
 
 ![Standalone S3 with Config Probe](./screenshots/standalone-s3-config-probe.png)
+
+---
+
+## To-Do: Follow-Up GreptimeDB Telemetry Enhancements
+
+Insight works with **zero GreptimeDB backend modifications** on existing versions (verified end-to-end against `v1.4.0-beta.2`). To eliminate remaining manual reference limits and frontend workarounds, the following metrics and improvements are tracked for follow-up PRs in `GreptimeTeam/greptimedb`:
+
+### P0 — Missing Capacity / Limit Gauges (Auto Watermark Denominators)
+
+GreptimeDB already follows the `*_limit_bytes` gauge convention for request memory (`greptime_servers_request_memory_limit_bytes`) and compaction memory (`greptime_mito_compaction_memory_limit_bytes`). Exposing symmetric limit gauges for the remaining resource pools lets Insight compute exact utilization percentages out of the box without manual **Limits** configuration:
+
+- [ ] **D6 Global Write Buffer Limits** (`src/mito2/src/metrics.rs`, `src/mito2/src/config.rs`): expose `greptime_mito_write_buffer_limit_bytes` (`global_write_buffer_size`) and `greptime_mito_write_buffer_reject_limit_bytes` (`global_write_buffer_reject_size`) alongside existing `greptime_mito_write_buffer_bytes`.
+- [ ] **D11 / Storage Local Write Cache Capacity** (`src/mito2/src/metrics.rs`, `src/mito2/src/cache/write_cache.rs`): populate `greptime_mito_cache_capacity_bytes` for `type="file"` (and `manifest` / `sst_meta` / `index_metadata`), in addition to the existing `page` and `index_content` entries.
+- [ ] **F6 Query Memory Pool Limit** (`src/query/src/metrics.rs`): expose `greptime_query_memory_pool_limit_bytes` (`0` when unlimited) alongside `greptime_query_memory_pool_usage_bytes` and `greptime_query_memory_pool_rejected_total`.
+- [ ] **D9 Scan Memory Pool Limit** (`src/mito2/src/metrics.rs`): expose `greptime_mito_scan_memory_limit_bytes` alongside `greptime_mito_scan_memory_usage_bytes` and `greptime_mito_scan_memory_exhausted_total`.
+
+### P1 — Histogram Precision, Coverage Gaps & Unit Consistency
+
+- [ ] **FL2 Flownode Batching Query Latency Buckets** (`src/flow/src/metrics.rs`): add sub-second buckets (e.g. `[0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 40, 80, 160]`) to `greptime_flow_batching_engine_query_time_secs` (currently starts at `[0, 5, 10, ...]` seconds, which distorts `histogram_quantile(0.99)` on millisecond queries and forces Insight to display exact averages instead of P99).
+- [ ] **D6 Active Series on `PartitionTreeMemtable`** (`src/mito2/src/metrics.rs`, `src/mito2/src/memtable/`): update `greptime_mito_memtable_active_series_count` in the default `PartitionTreeMemtable` (currently only updated in `TimeSeriesMemtable` and `SimpleBulkMemtable`).
+- [ ] **D1 Region Read Entrypoint Telemetry** (`src/datanode/src/region_server.rs`): record region read / Flight `DoGet` latency under `greptime_datanode_handle_region_request_elapsed{datanode_region_request_type="Query"}` (or a dedicated `greptime_datanode_handle_region_read_elapsed`) so D1 does not need to fall back to `greptime_mito_read_stage_elapsed{stage="scan"}`.
+- [ ] **D15 Heartbeat Lease Unit Standardization** (`src/datanode/src/metrics.rs`, `src/datanode/src/heartbeat.rs`): clarify unit in help text and consider adding a standard `_seconds` metric alongside `greptime_last_received_heartbeat_lease_elapsed` (currently recorded in milliseconds without a `_ms` suffix).
+
+### P2 — Distributed Operations, Storage & Protocol Observability
+
+- [ ] **F2 Distributed `information_schema.process_list`** (`src/catalog/src/process_manager.rs`): complete remote Frontend `list_process` RPC (or degrade gracefully to local processes on partial failure) so multi-Frontend clusters can display active queries without returning HTTP 500 `Unimplemented`.
+- [ ] **Storage Backend Info & Local Disk Space Gauges** (`src/datanode/src/datanode.rs`): expose startup static info gauge `greptime_storage_backend_info{scheme, bucket, write_cache_enabled}` (eliminating cold-start inference from OpenDAL I/O metrics) plus local disk gauges `greptime_local_disk_{total,available}_bytes{dir="data|wal|write_cache"}`.
+- [ ] **Ingress Per-Protocol Ingest Rows & HTTP/gRPC Active Connections** (`src/servers-api/src/metrics.rs`): add a `protocol` label to `greptime_table_operator_ingest_rows` (enabling exact per-protocol write breakdowns instead of subtracting PRW/OTLP/Logs) and expose `greptime_servers_{http,grpc}_connection_count` alongside MySQL/PG connection gauges.
+- [ ] **Metasrv M1 Leader & Online Node Gauges** (`src/meta-srv/src/metrics.rs`): expose `greptime_meta_is_leader` (`0/1`) and `greptime_meta_online_nodes{role}` in Prometheus metrics so alerting does not rely solely on `information_schema.cluster_info`.
+- [ ] **FL1 Flownode Batching Active Tasks & Pending Windows** (`src/flow/src/metrics.rs`): emit persistent gauges `greptime_flow_batching_active_tasks` and `greptime_flow_batching_pending_windows` initialized to `0`.
+
+### P3 — Zero-Initialization for Critical Error / Saturation Counters
+
+- [ ] **Pre-initialize critical alert counters/gauges to `0` on startup**: initialize high-severity series (`greptime_servers_error`, `greptime_mito_flush_failure_total`, `greptime_mito_compaction_failure_total`, `greptime_mito_write_reject_total`, `greptime_mito_write_stall_total`, `greptime_meta_inactive_regions`, `greptime_meta_heartbeat_dropped`, `greptime_lease_expired_region`, `greptime_mito_gc_runs_total`) at startup so Prometheus `rate()` captures the very first failure transition without missing the initial event.
