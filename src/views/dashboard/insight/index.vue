@@ -180,18 +180,6 @@
               <span v-if="snapshot.process.uptime" class="process-meta tabular">
                 · {{ $t('insight.process.uptime') }} <strong>{{ snapshot.process.uptime }}</strong>
               </span>
-              <span
-                v-if="fdLevel >= 3"
-                class="fd-warn-pill tabular"
-                :style="{
-                  background: WATERMARK_STYLES[fdLevel].bg,
-                  color: WATERMARK_STYLES[fdLevel].text,
-                  borderColor: WATERMARK_STYLES[fdLevel].border,
-                }"
-                @click="openModuleDrawer('host_resources')"
-              >
-                FD {{ formatPercent(snapshot.process.fdPct, 0) }}
-              </span>
               <span v-if="snapshot.isSamplingRates" class="sampling-pill">
                 {{ $t('insight.samplingHint') }}
               </span>
@@ -203,6 +191,7 @@
                   :label="$t('insight.process.cpu')"
                   :percent="snapshot.process.cpuPct"
                   :level="cpuLevel"
+                  :sub="cpuCoresSub"
                 />
               </div>
 
@@ -222,9 +211,60 @@
                 <WatermarkBar
                   :percent="snapshot.process.memPct"
                   :level="memLevel"
-                  :height="7"
+                  :height="6"
                   :brand-accent="snapshot.process.memPct === null && (snapshot.process.memUsedBytes ?? 0) > 0"
                 />
+                <div
+                  v-if="snapshot.process.rssBytes !== null || snapshot.process.virtualMemBytes !== null"
+                  class="res-bar-sub tabular"
+                >
+                  <span v-if="snapshot.process.rssBytes !== null"
+                    >RSS {{ formatBytes(snapshot.process.rssBytes) }}</span
+                  >
+                  <span v-if="snapshot.process.virtualMemBytes !== null"
+                    >VSZ {{ formatBytes(snapshot.process.virtualMemBytes) }}</span
+                  >
+                </div>
+              </div>
+
+              <div
+                v-if="
+                  snapshot.process.jemallocAllocatedBytes !== null || snapshot.process.jemallocResidentBytes !== null
+                "
+                class="res-bar-box res-bar-box--heap res-clickable"
+                @click="openModuleDrawer('host_resources')"
+              >
+                <div class="res-bar-head tabular">
+                  <span class="res-label">{{ $t('insight.process.heap') }}</span>
+                  <span class="res-val">{{ formatBytes(snapshot.process.jemallocAllocatedBytes) }}</span>
+                </div>
+                <WatermarkBar :percent="heapAllocRatioPct" :level="2" :height="6" brand-accent />
+                <div class="res-bar-sub tabular">
+                  <span>Res {{ formatBytes(snapshot.process.jemallocResidentBytes) }}</span>
+                  <span v-if="snapshot.process.jemallocFragRatio !== null">
+                    {{ snapshot.process.jemallocFragRatio.toFixed(1) }}x
+                  </span>
+                </div>
+              </div>
+
+              <div
+                v-if="snapshot.process.openFds !== null"
+                class="res-bar-box res-bar-box--fd res-clickable"
+                @click="openModuleDrawer('host_resources')"
+              >
+                <div class="res-bar-head tabular">
+                  <span class="res-label">{{ $t('insight.process.openFds') }}</span>
+                  <span class="res-val" :style="fdLevel >= 3 ? { color: WATERMARK_STYLES[fdLevel].text } : undefined">
+                    {{ formatCompactNumber(snapshot.process.openFds) }}
+                  </span>
+                </div>
+                <WatermarkBar :percent="snapshot.process.fdPct" :level="fdLevel" :height="6" />
+                <div class="res-bar-sub tabular">
+                  <span v-if="snapshot.process.maxFds !== null">
+                    / {{ formatCompactNumber(snapshot.process.maxFds) }}
+                  </span>
+                  <span v-if="snapshot.process.fdPct !== null">{{ formatPercent(snapshot.process.fdPct, 1) }}</span>
+                </div>
               </div>
 
               <div class="res-bar-box res-bar-box--sm res-clickable" @click="openModuleDrawer('D16')">
@@ -240,7 +280,18 @@
                     }}
                   </span>
                 </div>
-                <WatermarkBar :percent="snapshot.process.threadsIdlePct" :level="thrLevel" :height="7" />
+                <WatermarkBar :percent="snapshot.process.threadsIdlePct" :level="thrLevel" :height="6" />
+                <div
+                  v-if="snapshot.process.osThreads !== null || snapshot.process.runtimePools.length > 0"
+                  class="res-bar-sub tabular"
+                >
+                  <span v-if="snapshot.process.osThreads !== null">
+                    {{ $t('insight.process.osThreads', { count: snapshot.process.osThreads }) }}
+                  </span>
+                  <span v-if="snapshot.process.runtimePools.length > 0">
+                    {{ $t('insight.process.pools', { count: snapshot.process.runtimePools.length }) }}
+                  </span>
+                </div>
               </div>
             </div>
           </div>
@@ -416,6 +467,24 @@
   })
 
   const cpuLevel = computed(() => getLevelHigherWorse(snapshot.value?.process.cpuPct))
+  const cpuCoresSub = computed(() => {
+    const p = snapshot.value?.process
+    if (!p?.cpuTotalMillicores) return ''
+    const totalC = p.cpuTotalMillicores / 1000
+    const totalStr = totalC >= 10 ? totalC.toFixed(0) : totalC.toFixed(1)
+    if (p.cpuUsedMillicores !== null) {
+      const usedC = p.cpuUsedMillicores / 1000
+      const usedStr = usedC >= 10 ? usedC.toFixed(1) : usedC.toFixed(2)
+      return `${usedStr} / ${totalStr}C`
+    }
+    return `${totalStr}C`
+  })
+  const heapAllocRatioPct = computed(() => {
+    const alloc = snapshot.value?.process.jemallocAllocatedBytes
+    const res = snapshot.value?.process.jemallocResidentBytes
+    if (alloc === null || alloc === undefined || !res || res <= 0) return null
+    return Math.min(100, (alloc / res) * 100)
+  })
   const memLevel = computed(() => getLevelHigherWorse(snapshot.value?.process.memPct))
   const fdLevel = computed(() => getLevelHigherWorse(snapshot.value?.process.fdPct))
   const thrLevel = computed(() =>
@@ -923,26 +992,17 @@
     font-weight: 600;
   }
 
-  .fd-warn-pill {
-    font-size: var(--gpt-font-sm);
-    font-weight: 700;
-    padding: 1px 7px;
-    border-radius: 999px;
-    border: 1px solid;
-    cursor: pointer;
-  }
-
   .process-resources {
     display: flex;
     align-items: center;
-    gap: 20px;
+    gap: 16px;
     flex-wrap: wrap;
   }
 
   .res-clickable {
     cursor: pointer;
     border-radius: var(--gpt-radius-sm);
-    padding: 2px 4px;
+    padding: 2px 5px;
     transition: background-color 0.15s ease;
 
     &:hover {
@@ -951,17 +1011,33 @@
   }
 
   .res-bar-box {
-    width: 228px;
+    width: 218px;
+
+    &--heap {
+      width: 164px;
+    }
+
+    &--fd {
+      width: 118px;
+    }
 
     &--sm {
-      width: 172px;
+      width: 168px;
     }
 
     @media (min-width: 2200px) and (min-height: 1050px) {
-      width: 276px;
+      width: 260px;
+
+      &--heap {
+        width: 196px;
+      }
+
+      &--fd {
+        width: 142px;
+      }
 
       &--sm {
-        width: 212px;
+        width: 204px;
       }
     }
   }
@@ -970,8 +1046,18 @@
     display: flex;
     justify-content: space-between;
     font-size: var(--ins-body-fs);
-    margin-bottom: 4px;
-    gap: 8px;
+    margin-bottom: 3px;
+    gap: 6px;
+  }
+
+  .res-bar-sub {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10px;
+    color: var(--gpt-text-secondary);
+    margin-top: 2px;
+    gap: 6px;
+    white-space: nowrap;
   }
 
   .res-label {

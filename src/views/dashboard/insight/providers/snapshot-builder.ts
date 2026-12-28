@@ -7,6 +7,7 @@ import type {
   InsightLimits,
   InsightSnapshot,
   ProtocolPillData,
+  RuntimeThreadPool,
   StageSegment,
   WatermarkLevel,
   WorkerCell,
@@ -211,6 +212,21 @@ function computeFlushLevel(failureRate: number | null, inflight: number | null):
   return levelByActivity(Boolean(inflight && inflight > 0), 2)
 }
 
+function formatTimestampLocal(ms: number): string {
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(
+    d.getMinutes()
+  )}:${pad(d.getSeconds())}`
+}
+
+function formatCores(millicores: number): string {
+  const cores = millicores / 1000
+  if (cores >= 10) return cores.toFixed(0)
+  if (cores >= 1) return cores.toFixed(1)
+  return cores.toFixed(2)
+}
+
 export function buildInsightSnapshot(params: {
   telemetry: TelemetryMetrics
   info: InfoSchemaData
@@ -232,22 +248,54 @@ export function buildInsightSnapshot(params: {
   }
 
   // ==================== 1. PROCESS RESOURCES ====================
+  const cpuTotalMillicores = info.cpuTotalMillicores ?? t.cpuLimitMillicores
   const cpuPct =
-    info.cpuUsedMillicores !== null && info.cpuTotalMillicores && info.cpuTotalMillicores > 0
-      ? Math.min(100, (info.cpuUsedMillicores / info.cpuTotalMillicores) * 100)
+    info.cpuUsedMillicores !== null && cpuTotalMillicores && cpuTotalMillicores > 0
+      ? Math.min(100, (info.cpuUsedMillicores / cpuTotalMillicores) * 100)
       : t.processCpuPct
+  const cpuUsedMillicores =
+    info.cpuUsedMillicores ??
+    (cpuPct !== null && cpuTotalMillicores && cpuTotalMillicores > 0
+      ? Math.round((cpuPct / 100) * cpuTotalMillicores)
+      : null)
 
-  const memUsedBytes = info.memUsedBytes ?? t.processMemBytes
+  const memUsedBytes = info.memUsedBytes ?? t.cgroupsMemBytes ?? t.processMemBytes
   const memTotalBytes = info.memTotalBytes ?? t.processMemLimitBytes
   const memPct =
     memUsedBytes !== null && memTotalBytes && memTotalBytes > 0
       ? Math.min(100, (memUsedBytes / memTotalBytes) * 100)
       : null
+  const rssBytes = t.processMemBytes
+  const jemallocFragRatio =
+    t.jemallocAllocatedBytes !== null &&
+    t.jemallocAllocatedBytes > 0 &&
+    t.jemallocResidentBytes !== null &&
+    t.jemallocResidentBytes > 0
+      ? t.jemallocResidentBytes / t.jemallocAllocatedBytes
+      : null
+  const startTimeMs =
+    info.startTimeMs ?? (t.processStartTimeSecs !== null ? Math.round(t.processStartTimeSecs * 1000) : null)
 
   const threadsIdlePct =
     t.threadsIdle !== null && t.threadsAlive && t.threadsAlive > 0
       ? Math.min(100, (t.threadsIdle / t.threadsAlive) * 100)
       : null
+
+  const poolNames = Array.from(
+    new Set([...Object.keys(t.threadsAliveByPool), ...Object.keys(t.threadsIdleByPool)])
+  ).sort((a, b) => {
+    if (a === 'global-worker') return -1
+    if (b === 'global-worker') return 1
+    return a.localeCompare(b)
+  })
+  const runtimePools: RuntimeThreadPool[] = poolNames
+    .map((name) => {
+      const alive = t.threadsAliveByPool[name] ?? 0
+      const idle = t.threadsIdleByPool[name] ?? 0
+      const idlePct = alive > 0 ? Math.min(100, (idle / alive) * 100) : 0
+      return { name, idle, alive, idlePct }
+    })
+    .filter((p) => p.alive > 0)
 
   const fdPct = t.openFds !== null && t.maxFds && t.maxFds > 0 ? Math.min(100, (t.openFds / t.maxFds) * 100) : null
   const fdLvl = getLevelHigherWorse(fdPct)
@@ -258,6 +306,11 @@ export function buildInsightSnapshot(params: {
   const thrLvl = getLevelHigherBetter(threadsIdlePct, { low: 60, normal: 35, warn: 20, high: 10 })
 
   const versionTag = normalizeVersionTag(info.version)
+  const cpuDetailVal =
+    cpuPct !== null && cpuUsedMillicores !== null && cpuTotalMillicores
+      ? `${formatPercent(cpuPct)} (${formatCores(cpuUsedMillicores)} / ${formatCores(cpuTotalMillicores)} cores)`
+      : formatPercent(cpuPct)
+
   const hostRows: DetailMetricRow[] = [
     { label: 'Host / Addr', value: info.hostname || info.addr || 'localhost' },
     {
@@ -265,16 +318,22 @@ export function buildInsightSnapshot(params: {
       value: versionTag || '—',
       href: buildGreptimeReleaseUrl(info.version) ?? undefined,
     },
+    ...(startTimeMs !== null ? [{ label: 'Start Time', value: formatTimestampLocal(startTimeMs) }] : []),
     { label: 'Uptime', value: info.uptime || '—' },
-    { label: 'CPU', value: formatPercent(cpuPct), level: getLevelHigherWorse(cpuPct) },
+    { label: 'CPU', value: cpuDetailVal, level: getLevelHigherWorse(cpuPct) },
     {
-      label: 'Memory (RSS)',
-      value: memTotalBytes ? `${formatBytes(memUsedBytes)} / ${formatBytes(memTotalBytes)}` : formatBytes(memUsedBytes),
+      label: t.cgroupsMemBytes !== null ? 'Container / Total Memory' : 'Process Memory',
+      value: memTotalBytes
+        ? `${formatBytes(memUsedBytes)} / ${formatBytes(memTotalBytes)} (${formatPercent(memPct, 0)})`
+        : formatBytes(memUsedBytes),
       level: getLevelHigherWorse(memPct),
     },
   ]
-  if (t.cgroupsMemBytes !== null) {
-    hostRows.push({ label: 'Cgroups Memory', value: formatBytes(t.cgroupsMemBytes) })
+  if (rssBytes !== null) {
+    hostRows.push({ label: 'Process RSS', value: formatBytes(rssBytes) })
+  }
+  if (t.processVirtualMemBytes !== null) {
+    hostRows.push({ label: 'Virtual Memory (VSZ)', value: formatBytes(t.processVirtualMemBytes) })
   }
   if (t.jemallocAllocatedBytes !== null || t.jemallocResidentBytes !== null) {
     hostRows.push({
@@ -284,10 +343,18 @@ export function buildInsightSnapshot(params: {
       )}`,
     })
   }
-  if (t.jemallocRetainedBytes !== null || t.jemallocMetadataBytes !== null) {
+  if (t.jemallocMappedBytes !== null || t.jemallocRetainedBytes !== null || t.jemallocMetadataBytes !== null) {
     hostRows.push({
-      label: 'jemalloc Retained / Metadata',
-      value: `${formatBytes(t.jemallocRetainedBytes)} / ${formatBytes(t.jemallocMetadataBytes)}`,
+      label: 'jemalloc Mapped / Retained / Metadata',
+      value: `${formatBytes(t.jemallocMappedBytes)} / ${formatBytes(t.jemallocRetainedBytes)} / ${formatBytes(
+        t.jemallocMetadataBytes
+      )}`,
+    })
+  }
+  if (jemallocFragRatio !== null) {
+    hostRows.push({
+      label: 'jemalloc Resident / Allocated Ratio',
+      value: `${jemallocFragRatio.toFixed(1)}x`,
     })
   }
   if (t.openFds !== null) {
@@ -299,11 +366,21 @@ export function buildInsightSnapshot(params: {
       level: fdLvl,
     })
   }
+  if (t.processThreads !== null) {
+    hostRows.push({ label: 'OS Threads (process_threads)', value: formatCompactNumber(t.processThreads) })
+  }
   hostRows.push({
     label: 'Runtime Threads (idle / alive)',
     value:
       t.threadsAlive !== null ? `${t.threadsIdle ?? 0} / ${t.threadsAlive} (${formatPercent(threadsIdlePct, 0)})` : '—',
     level: thrLvl,
+  })
+  runtimePools.forEach((pool) => {
+    hostRows.push({
+      label: `Runtime Pool [${pool.name}]`,
+      value: `${pool.idle} / ${pool.alive} idle (${formatPercent(pool.idlePct, 0)})`,
+      level: getLevelHigherBetter(pool.idlePct, { low: 60, normal: 35, warn: 20, high: 10 }),
+    })
   })
   details.host_resources = hostRows
 
@@ -1180,9 +1257,17 @@ export function buildInsightSnapshot(params: {
   ]
 
   const d16Rows: DetailMetricRow[] = [
-    { label: 'Alive Threads', value: formatCompactNumber(t.threadsAlive) },
-    { label: 'Idle Threads', value: formatCompactNumber(t.threadsIdle) },
+    ...(t.processThreads !== null
+      ? [{ label: 'OS Threads (process_threads)', value: formatCompactNumber(t.processThreads) }]
+      : []),
+    { label: 'Alive Runtime Threads', value: formatCompactNumber(t.threadsAlive) },
+    { label: 'Idle Runtime Threads', value: formatCompactNumber(t.threadsIdle) },
     { label: 'Idle Ratio', value: formatPercent(threadsIdlePct, 0), level: thrLvl },
+    ...runtimePools.map((pool) => ({
+      label: `Pool [${pool.name}]`,
+      value: `${pool.idle} / ${pool.alive} idle (${formatPercent(pool.idlePct, 0)})`,
+      level: getLevelHigherBetter(pool.idlePct, { low: 60, normal: 35, warn: 20, high: 10 }),
+    })),
   ]
   if (t.workloadSchedulerEnabled) {
     d16Rows.push({
@@ -1478,15 +1563,24 @@ export function buildInsightSnapshot(params: {
       version: info.version,
       gitCommit: info.gitCommit,
       uptime: info.uptime,
+      startTimeMs,
       cpuPct,
-      cpuUsedMillicores: info.cpuUsedMillicores,
-      cpuTotalMillicores: info.cpuTotalMillicores,
+      cpuUsedMillicores,
+      cpuTotalMillicores,
       memUsedBytes,
       memTotalBytes,
       memPct,
+      rssBytes,
+      virtualMemBytes: t.processVirtualMemBytes,
+      cgroupsMemBytes: t.cgroupsMemBytes,
+      jemallocAllocatedBytes: t.jemallocAllocatedBytes,
+      jemallocResidentBytes: t.jemallocResidentBytes,
+      jemallocFragRatio,
+      osThreads: t.processThreads,
       threadsAlive: t.threadsAlive,
       threadsIdle: t.threadsIdle,
       threadsIdlePct,
+      runtimePools,
       openFds: t.openFds,
       maxFds: t.maxFds,
       fdPct,

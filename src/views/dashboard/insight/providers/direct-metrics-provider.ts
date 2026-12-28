@@ -422,26 +422,33 @@ export class DirectMetricsProvider {
     const t = createEmptyTelemetry()
     if (!b.latest) return t
 
-    // Process CPU / Mem fallback (Linux only)
+    // Process CPU / Mem / Allocator / Threads / FDs
     const cpuCoresRate = b.getCounterRate('process_cpu_seconds_total')
     const cpuLimitMilli = b.getGaugeSum('greptime_cpu_limit_in_millicores')
+    t.cpuLimitMillicores = cpuLimitMilli
     if (cpuCoresRate !== null && cpuLimitMilli && cpuLimitMilli > 0) {
       t.processCpuPct = Math.min(100, ((cpuCoresRate * 1000) / cpuLimitMilli) * 100)
     } else if (cpuCoresRate !== null) {
       t.processCpuPct = Math.min(100, cpuCoresRate * 100)
     }
     t.processMemBytes = b.getGaugeSum('process_resident_memory_bytes')
+    t.processVirtualMemBytes = b.getGaugeSum('process_virtual_memory_bytes')
     t.processMemLimitBytes = b.getGaugeSum('greptime_memory_limit_in_bytes')
     t.cgroupsMemBytes = b.getGaugeSum('greptime_cgroups_memory_usage_bytes')
     t.openFds = b.getGaugeSum('process_open_fds')
     t.maxFds = b.getGaugeSum('process_max_fds')
+    t.processThreads = b.getGaugeSum('process_threads')
+    t.processStartTimeSecs = b.getGaugeSum('process_start_time_seconds')
     t.jemallocAllocatedBytes = b.getGaugeSum('sys_jemalloc_allocated')
     t.jemallocActiveBytes = b.getGaugeSum('sys_jemalloc_active')
     t.jemallocResidentBytes = b.getGaugeSum('sys_jemalloc_resident')
+    t.jemallocMappedBytes = b.getGaugeSum('sys_jemalloc_mapped')
     t.jemallocRetainedBytes = b.getGaugeSum('sys_jemalloc_retained')
     t.jemallocMetadataBytes = b.getGaugeSum('sys_jemalloc_metadata')
     t.threadsAlive = b.getGaugeSum('greptime_runtime_threads_alive')
     t.threadsIdle = b.getGaugeSum('greptime_runtime_threads_idle')
+    t.threadsAliveByPool = b.getGaugeByLabel('greptime_runtime_threads_alive', 'thread_name')
+    t.threadsIdleByPool = b.getGaugeByLabel('greptime_runtime_threads_idle', 'thread_name')
 
     // Ingress & F1
     t.ingestRowsRate = b.getCounterRate('greptime_table_operator_ingest_rows')

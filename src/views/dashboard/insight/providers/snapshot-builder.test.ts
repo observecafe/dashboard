@@ -11,6 +11,7 @@ function makeBaseInfo(overrides: Partial<InfoSchemaData> = {}): InfoSchemaData {
     version: '1.4.0',
     gitCommit: 'abcdef',
     uptime: '1h 20m',
+    startTimeMs: 1_700_000_000_000,
     cpuUsedMillicores: 800,
     cpuTotalMillicores: 4000,
     memUsedBytes: 2 * 1024 ** 3,
@@ -197,8 +198,15 @@ describe('buildInsightSnapshot (Standalone mode)', () => {
     const t = createEmptyTelemetry()
     t.openFds = 900
     t.maxFds = 1000 // 90% -> L4 alert
+    t.processMemBytes = 1024 * 1024 * 1024 // 1 GB RSS
+    t.processVirtualMemBytes = 4 * 1024 * 1024 * 1024 // 4 GB VSZ
+    t.cgroupsMemBytes = 2 * 1024 * 1024 * 1024 // 2 GB cgroups
+    t.processThreads = 76
+    t.threadsAliveByPool = { 'global-worker': 18, 'compact-worker': 10 }
+    t.threadsIdleByPool = { 'global-worker': 15, 'compact-worker': 8 }
     t.jemallocAllocatedBytes = 128 * 1024 * 1024
     t.jemallocResidentBytes = 256 * 1024 * 1024
+    t.jemallocMappedBytes = 320 * 1024 * 1024
     t.walLogFileCount = 6
     t.walLogEntryCount = 1200
     t.sstFilesByLevel = { '0': 5, '1': 19 }
@@ -225,7 +233,14 @@ describe('buildInsightSnapshot (Standalone mode)', () => {
     })
 
     expect(snap.process.fdPct).toBeCloseTo(90, 1)
+    expect(snap.process.rssBytes).toBe(1024 * 1024 * 1024)
+    expect(snap.process.jemallocFragRatio).toBeCloseTo(2.0, 1)
+    expect(snap.process.osThreads).toBe(76)
+    expect(snap.process.runtimePools.map((p) => p.name)).toEqual(['global-worker', 'compact-worker'])
     expect(snap.alerts.some((a) => a.moduleId === 'host_resources')).toBe(true)
+    expect(snap.details.host_resources.some((r) => r.label === 'Process RSS')).toBe(true)
+    expect(snap.details.host_resources.some((r) => r.label === 'Runtime Pool [global-worker]')).toBe(true)
+    expect(snap.details.D16.some((r) => r.label === 'Pool [compact-worker]')).toBe(true)
     expect(snap.datanode.d5.logFileCount).toBe(6)
     expect(snap.datanode.d9.inProgressScans).toBe(3)
     expect(snap.datanode.d9.readSstCountAvg).toBe(2.5)

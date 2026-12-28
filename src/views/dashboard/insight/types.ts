@@ -89,21 +89,37 @@ export interface TrendPoint {
   value: number
 }
 
+export interface RuntimeThreadPool {
+  name: string
+  idle: number
+  alive: number
+  idlePct: number
+}
+
 export interface ProcessResources {
   hostname: string
   addr: string
   version: string
   gitCommit: string
   uptime: string
+  startTimeMs: number | null
   cpuPct: number | null
   cpuUsedMillicores: number | null
   cpuTotalMillicores: number | null
   memUsedBytes: number | null
   memTotalBytes: number | null
   memPct: number | null
+  rssBytes: number | null
+  virtualMemBytes: number | null
+  cgroupsMemBytes: number | null
+  jemallocAllocatedBytes: number | null
+  jemallocResidentBytes: number | null
+  jemallocFragRatio: number | null
+  osThreads: number | null
   threadsAlive: number | null
   threadsIdle: number | null
   threadsIdlePct: number | null
+  runtimePools: RuntimeThreadPool[]
   openFds: number | null
   maxFds: number | null
   fdPct: number | null

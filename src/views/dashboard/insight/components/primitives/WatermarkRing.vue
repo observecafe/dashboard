@@ -20,6 +20,7 @@
       <div class="wm-ring__value tabular" :style="{ color: styleObj.text }">
         {{ percent !== null ? `${percent.toFixed(1)}%` : '—' }}
       </div>
+      <div v-if="sub" class="wm-ring__sub tabular">{{ sub }}</div>
     </div>
   </div>
 </template>
@@ -35,6 +36,7 @@
     label: string
     percent: number | null
     level: WatermarkLevel
+    sub?: string
   }>()
 
   const styleObj = computed(() => WATERMARK_STYLES[props.level])
@@ -72,7 +74,14 @@
   .wm-ring__value {
     font-size: 13px;
     font-weight: 700;
-    line-height: 1.25;
+    line-height: 1.2;
+  }
+
+  .wm-ring__sub {
+    font-size: 10px;
+    color: var(--gpt-text-secondary, #8b7ba8);
+    line-height: 1.2;
+    white-space: nowrap;
   }
 
   .tabular {

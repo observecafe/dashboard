@@ -4,18 +4,25 @@
 export interface TelemetryMetrics {
   /** Fallback Linux process CPU % when cluster_info lacks cpu columns */
   processCpuPct: number | null
+  cpuLimitMillicores: number | null
   processMemBytes: number | null
+  processVirtualMemBytes: number | null
   processMemLimitBytes: number | null
   cgroupsMemBytes: number | null
   openFds: number | null
   maxFds: number | null
+  processThreads: number | null
+  processStartTimeSecs: number | null
   jemallocAllocatedBytes: number | null
   jemallocActiveBytes: number | null
   jemallocResidentBytes: number | null
+  jemallocMappedBytes: number | null
   jemallocRetainedBytes: number | null
   jemallocMetadataBytes: number | null
   threadsAlive: number | null
   threadsIdle: number | null
+  threadsAliveByPool: Record<string, number>
+  threadsIdleByPool: Record<string, number>
 
   // Ingress & F1
   ingestRowsRate: number | null
@@ -209,18 +216,25 @@ export interface TelemetryMetrics {
 export function createEmptyTelemetry(): TelemetryMetrics {
   return {
     processCpuPct: null,
+    cpuLimitMillicores: null,
     processMemBytes: null,
+    processVirtualMemBytes: null,
     processMemLimitBytes: null,
     cgroupsMemBytes: null,
     openFds: null,
     maxFds: null,
+    processThreads: null,
+    processStartTimeSecs: null,
     jemallocAllocatedBytes: null,
     jemallocActiveBytes: null,
     jemallocResidentBytes: null,
+    jemallocMappedBytes: null,
     jemallocRetainedBytes: null,
     jemallocMetadataBytes: null,
     threadsAlive: null,
     threadsIdle: null,
+    threadsAliveByPool: {},
+    threadsIdleByPool: {},
     ingestRowsRate: null,
     prwSamplesRate: null,
     otlpMetricsRate: null,

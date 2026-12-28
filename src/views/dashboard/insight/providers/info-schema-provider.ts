@@ -10,6 +10,7 @@ export interface InfoSchemaData {
   version: string
   gitCommit: string
   uptime: string
+  startTimeMs: number | null
   cpuUsedMillicores: number | null
   cpuTotalMillicores: number | null
   memUsedBytes: number | null
@@ -148,6 +149,7 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
     version: '',
     gitCommit: '',
     uptime: '',
+    startTimeMs: null,
     cpuUsedMillicores: null,
     cpuTotalMillicores: null,
     memUsedBytes: null,
@@ -178,6 +180,7 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
       'peer_hostname',
       'version',
       'git_commit',
+      'start_time',
       'uptime',
       'cpu_usage_millicores',
       'total_cpu_millicores',
@@ -210,6 +213,14 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
         data.addr = toStr(getVal(primaryRow, 'peer_addr'))
         data.version = toStr(getVal(primaryRow, 'version'))
         data.gitCommit = toStr(getVal(primaryRow, 'git_commit'))
+        const rawStart = getVal(primaryRow, 'start_time')
+        const startNum = toNumber(rawStart)
+        if (startNum !== null && startNum > 0) {
+          data.startTimeMs = startNum < 1e12 ? Math.round(startNum * 1000) : Math.round(startNum)
+        } else if (typeof rawStart === 'string' && rawStart) {
+          const parsed = Date.parse(rawStart)
+          if (Number.isFinite(parsed)) data.startTimeMs = parsed
+        }
         data.uptime = toStr(getVal(primaryRow, 'uptime'))
         data.cpuUsedMillicores = toNumber(getVal(primaryRow, 'cpu_usage_millicores'))
         data.cpuTotalMillicores = toNumber(getVal(primaryRow, 'total_cpu_millicores'))

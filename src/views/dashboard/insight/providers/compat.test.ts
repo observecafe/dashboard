@@ -291,8 +291,13 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
         [
           'process_open_fds 850',
           'process_max_fds 1000',
+          'process_threads 76',
+          'process_virtual_memory_bytes 8589934592',
           'sys_jemalloc_allocated 104857600',
           'sys_jemalloc_resident 209715200',
+          'sys_jemalloc_mapped 268435456',
+          'greptime_runtime_threads_alive{thread_name="global-worker"} 18',
+          'greptime_runtime_threads_idle{thread_name="global-worker"} 15',
           'greptime_table_batcher_pending_rows 120',
           'greptime_table_operator_mirror_pending_rows 45',
           'raft_engine_log_file_count{type="append"} 4',
@@ -320,8 +325,13 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
         [
           'process_open_fds 850',
           'process_max_fds 1000',
+          'process_threads 76',
+          'process_virtual_memory_bytes 8589934592',
           'sys_jemalloc_allocated 104857600',
           'sys_jemalloc_resident 209715200',
+          'sys_jemalloc_mapped 268435456',
+          'greptime_runtime_threads_alive{thread_name="global-worker"} 18',
+          'greptime_runtime_threads_idle{thread_name="global-worker"} 15',
           'greptime_table_batcher_pending_rows 120',
           'greptime_table_operator_mirror_pending_rows 45',
           'raft_engine_log_file_count{type="append"} 4',
@@ -355,7 +365,12 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
     const t = provider.extractTelemetry()
     expect(t.openFds).toBe(850)
     expect(t.maxFds).toBe(1000)
+    expect(t.processThreads).toBe(76)
+    expect(t.processVirtualMemBytes).toBe(8589934592)
     expect(t.jemallocAllocatedBytes).toBe(104857600)
+    expect(t.jemallocMappedBytes).toBe(268435456)
+    expect(t.threadsAliveByPool['global-worker']).toBe(18)
+    expect(t.threadsIdleByPool['global-worker']).toBe(15)
     expect(t.hasPrwMetrics).toBe(true)
     expect(t.prwPendingRows).toBe(120)
     expect(t.flowMirrorPendingRows).toBe(45)
@@ -569,6 +584,7 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
         version: '1.4.0',
         gitCommit: 'abc',
         uptime: '1m',
+        startTimeMs: null,
         cpuUsedMillicores: 1200,
         cpuTotalMillicores: 4000, // 30%
         memUsedBytes: null,
