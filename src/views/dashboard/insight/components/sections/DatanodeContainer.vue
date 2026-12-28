@@ -157,11 +157,25 @@
               <span class="tag-write">{{ shortWalLabel(data.d5.engine) }}</span>
             </div>
             <div class="mid-num tabular">{{ formatBytesPerSec(data.d5.writeBytesRate) }}</div>
-            <div class="kv-row tabular">
-              <span class="kv-k">sync P99</span>
-              <span class="kv-v kv-v--bold" :style="{ color: WATERMARK_STYLES[data.d5.level].text }">
-                {{ formatDurationMs(data.d5.syncP99Ms) }}
-              </span>
+            <div class="stack-xs tabular">
+              <div class="kv-row">
+                <span class="kv-k">sync P99</span>
+                <span class="kv-v kv-v--bold" :style="{ color: WATERMARK_STYLES[data.d5.level].text }">
+                  {{ formatDurationMs(data.d5.syncP99Ms) }}
+                </span>
+              </div>
+              <div v-if="data.d5.unpersistedBytes !== null || data.d5.logFileCount !== null" class="kv-row">
+                <span class="kv-k">{{
+                  data.d5.unpersistedBytes !== null ? $t('insight.lbl.walUnpersisted') : $t('insight.lbl.walFiles')
+                }}</span>
+                <span class="kv-v">
+                  {{
+                    data.d5.unpersistedBytes !== null
+                      ? formatBytes(data.d5.unpersistedBytes)
+                      : formatCompactNumber(data.d5.logFileCount)
+                  }}
+                </span>
+              </div>
             </div>
           </SubModuleCard>
 
@@ -252,6 +266,16 @@
                   <strong class="kv-v">{{ formatBytes(data.d9.scanMemBytes) }}</strong></span
                 >
               </div>
+              <div v-if="data.d9.inProgressScans !== null || data.d9.readSstCountAvg !== null" class="kv-row tabular">
+                <span class="kv-k"
+                  >{{ $t('insight.lbl.activeScans') }}
+                  <strong class="kv-v">{{ formatCompactNumber(data.d9.inProgressScans) }}</strong></span
+                >
+                <span class="kv-k"
+                  >{{ $t('insight.lbl.sstPerScan') }}
+                  <strong class="kv-v">{{ formatCompactNumber(data.d9.readSstCountAvg) }}</strong></span
+                >
+              </div>
             </div>
           </SubModuleCard>
 
@@ -333,13 +357,19 @@
             <span class="kv-k">
               Read
               <strong class="kv-v"
-                >{{ formatRate(data.d13.readQps) }} · {{ formatBytesPerSec(data.d13.readBytesRate) }}</strong
+                >{{ formatRate(data.d13.readQps) }} · {{ formatBytesPerSec(data.d13.readBytesRate)
+                }}<template v-if="data.d13.readP99Ms !== null">
+                  · {{ formatDurationMs(data.d13.readP99Ms) }}</template
+                ></strong
               >
             </span>
             <span class="kv-k">
               Write
               <strong class="kv-v"
-                >{{ formatRate(data.d13.writeQps) }} · {{ formatBytesPerSec(data.d13.writeBytesRate) }}</strong
+                >{{ formatRate(data.d13.writeQps) }} · {{ formatBytesPerSec(data.d13.writeBytesRate)
+                }}<template v-if="data.d13.writeP99Ms !== null">
+                  · {{ formatDurationMs(data.d13.writeP99Ms) }}</template
+                ></strong
               >
             </span>
             <span class="kv-k"

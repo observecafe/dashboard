@@ -94,7 +94,7 @@
       <div v-else-if="snapshot" class="insight-scaler" :style="scalerStyle">
         <!-- STANDALONE PROCESS CONTAINER -->
         <div class="process-shell">
-          <div class="process-header">
+          <div id="process-header" class="process-header">
             <div class="process-identity">
               <span class="process-badge">{{ $t('insight.process.badge') }}</span>
               <span class="process-host">{{
@@ -105,6 +105,18 @@
                 <template v-if="snapshot.process.uptime">
                   · {{ $t('insight.process.uptime') }} <strong>{{ snapshot.process.uptime }}</strong>
                 </template>
+              </span>
+              <span
+                v-if="fdLevel >= 3"
+                class="fd-warn-pill tabular"
+                :style="{
+                  background: WATERMARK_STYLES[fdLevel].bg,
+                  color: WATERMARK_STYLES[fdLevel].text,
+                  borderColor: WATERMARK_STYLES[fdLevel].border,
+                }"
+                @click="openModuleDrawer('host_resources')"
+              >
+                FD {{ formatPercent(snapshot.process.fdPct, 0) }}
               </span>
               <span v-if="snapshot.isSamplingRates" class="sampling-pill">
                 {{ $t('insight.samplingHint') }}
@@ -318,6 +330,7 @@
   import { computed, ref, watch } from 'vue'
   import { useI18n } from 'vue-i18n'
   import { useAppStore } from '@/store'
+  import { useDateTimeFormat } from '@/hooks/use-date-time-format'
   import type { TrendPoint, WatermarkLevel } from './types'
   import {
     formatBytes,
@@ -345,6 +358,7 @@
 
   const { t } = useI18n()
   const appStore = useAppStore()
+  const { formatDateTime } = useDateTimeFormat()
 
   const { snapshot, loading, refreshing, settings, refreshNow, updateLimits, loadModuleTrend } = useInsightEngine()
 
@@ -370,6 +384,7 @@
 
   const cpuLevel = computed(() => getLevelHigherWorse(snapshot.value?.process.cpuPct))
   const memLevel = computed(() => getLevelHigherWorse(snapshot.value?.process.memPct))
+  const fdLevel = computed(() => getLevelHigherWorse(snapshot.value?.process.fdPct))
   const thrLevel = computed(() =>
     getLevelHigherBetter(snapshot.value?.process.threadsIdlePct, { low: 60, normal: 35, warn: 20, high: 10 })
   )
@@ -378,8 +393,8 @@
   const warningAlerts = computed(() => (snapshot.value?.alerts || []).filter((a) => a.level === 3 || a.level === 4))
 
   const formattedTime = computed(() => {
-    if (!snapshot.value) return '--:--:--'
-    return new Date(snapshot.value.timestamp).toLocaleTimeString([], { hour12: false })
+    if (!snapshot.value) return '----/--/-- --:--:--'
+    return formatDateTime(snapshot.value.timestamp, 'TimestampMillisecond') || '--:--:--'
   })
 
   const scalerStyle = computed(() => ({
@@ -396,7 +411,7 @@
     const s = snapshot.value
     if (!id || !s) return null
     const map: Record<string, WatermarkLevel> = {
-      host_resources: cpuLevel.value,
+      host_resources: Math.max(cpuLevel.value, memLevel.value, fdLevel.value) as WatermarkLevel,
       ingress: s.ingress.level,
       F1: s.frontend.f1.level,
       F2: s.frontend.f2.level,
@@ -740,6 +755,15 @@
     background: #f7f3fc;
     color: var(--gpt-main-purple, #702fed);
     font-weight: 600;
+  }
+
+  .fd-warn-pill {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid;
+    cursor: pointer;
   }
 
   .process-resources {

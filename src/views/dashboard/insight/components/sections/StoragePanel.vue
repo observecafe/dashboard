@@ -50,6 +50,9 @@
               <span v-if="data.sstSharePct !== null">({{ data.sstSharePct.toFixed(0) }}%)</span>
             </div>
             <div class="cyl-sub">{{ $t('insight.storage.sstFiles') }}: {{ formatCompactNumber(data.sstNum) }}</div>
+            <div v-if="data.l0SstFiles !== null || data.l1SstFiles !== null" class="cyl-sub">
+              L0 {{ formatCompactNumber(data.l0SstFiles ?? 0) }} · L1 {{ formatCompactNumber(data.l1SstFiles ?? 0) }}
+            </div>
           </div>
         </div>
 

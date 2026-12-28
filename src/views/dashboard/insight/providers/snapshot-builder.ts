@@ -54,6 +54,16 @@ function sumOpMap(map: Record<string, number>, pattern: RegExp): number | null {
   return any ? sum : null
 }
 
+function maxOpMap(map: Record<string, number>, pattern: RegExp): number | null {
+  let max: number | null = null
+  Object.keys(map).forEach((k) => {
+    if (pattern.test(k) && Number.isFinite(map[k])) {
+      max = max === null ? map[k] : Math.max(max, map[k])
+    }
+  })
+  return max
+}
+
 function buildStages(
   raw: Record<string, number>,
   order: Array<{ key: string; label: string; color: string }>
@@ -238,27 +248,58 @@ export function buildInsightSnapshot(params: {
       ? Math.min(100, (t.threadsIdle / t.threadsAlive) * 100)
       : null
 
+  const fdPct = t.openFds !== null && t.maxFds && t.maxFds > 0 ? Math.min(100, (t.openFds / t.maxFds) * 100) : null
+  const fdLvl = getLevelHigherWorse(fdPct)
+  if (fdLvl >= 3) {
+    pushAlert(fdLvl, 'process-header', 'host_resources', `Open FDs ${formatPercent(fdPct, 0)}`)
+  }
+
   const thrLvl = getLevelHigherBetter(threadsIdlePct, { low: 60, normal: 35, warn: 20, high: 10 })
 
-  details.host_resources = [
+  const hostRows: DetailMetricRow[] = [
     { label: 'Host / Addr', value: info.hostname || info.addr || 'localhost' },
     { label: 'Version', value: info.version || '—' },
     { label: 'Uptime', value: info.uptime || '—' },
     { label: 'CPU', value: formatPercent(cpuPct), level: getLevelHigherWorse(cpuPct) },
     {
-      label: 'Memory',
+      label: 'Memory (RSS)',
       value: memTotalBytes ? `${formatBytes(memUsedBytes)} / ${formatBytes(memTotalBytes)}` : formatBytes(memUsedBytes),
       level: getLevelHigherWorse(memPct),
     },
-    {
-      label: 'Runtime Threads (idle / alive)',
-      value:
-        t.threadsAlive !== null
-          ? `${t.threadsIdle ?? 0} / ${t.threadsAlive} (${formatPercent(threadsIdlePct, 0)})`
-          : '—',
-      level: thrLvl,
-    },
   ]
+  if (t.cgroupsMemBytes !== null) {
+    hostRows.push({ label: 'Cgroups Memory', value: formatBytes(t.cgroupsMemBytes) })
+  }
+  if (t.jemallocAllocatedBytes !== null || t.jemallocResidentBytes !== null) {
+    hostRows.push({
+      label: 'jemalloc Allocated / Active / Resident',
+      value: `${formatBytes(t.jemallocAllocatedBytes)} / ${formatBytes(t.jemallocActiveBytes)} / ${formatBytes(
+        t.jemallocResidentBytes
+      )}`,
+    })
+  }
+  if (t.jemallocRetainedBytes !== null || t.jemallocMetadataBytes !== null) {
+    hostRows.push({
+      label: 'jemalloc Retained / Metadata',
+      value: `${formatBytes(t.jemallocRetainedBytes)} / ${formatBytes(t.jemallocMetadataBytes)}`,
+    })
+  }
+  if (t.openFds !== null) {
+    hostRows.push({
+      label: 'Open File Descriptors (FDs)',
+      value: t.maxFds
+        ? `${formatCompactNumber(t.openFds)} / ${formatCompactNumber(t.maxFds)} (${formatPercent(fdPct, 1)})`
+        : formatCompactNumber(t.openFds),
+      level: fdLvl,
+    })
+  }
+  hostRows.push({
+    label: 'Runtime Threads (idle / alive)',
+    value:
+      t.threadsAlive !== null ? `${t.threadsIdle ?? 0} / ${t.threadsAlive} (${formatPercent(threadsIdlePct, 0)})` : '—',
+    level: thrLvl,
+  })
+  details.host_resources = hostRows
 
   const isLiveMetrics = activeSource === 'metrics' && !isSamplingRates
   const zeroIfLive = (v: number | null): number | null => {
@@ -287,6 +328,7 @@ export function buildInsightSnapshot(params: {
     { label: 'Prometheus Remote Write', value: formatRate(t.prwSamplesRate, ' samples/s') },
     { label: 'OTLP (Metrics / Logs / Traces)', value: formatRate(otlpRows, ' rows/s') },
     { label: 'Logs (HTTP / Loki / ES)', value: formatRate(logsDocs, ' docs/s') },
+    { label: 'InfluxDB Write QPS', value: formatRate(t.influxWriteQps, ' req/s') },
     { label: 'Total Query Rate', value: formatRate(totalReadQps, ' req/s') },
     { label: 'Query P99 Latency', value: formatDurationMs(queryP99Ms), level: p99Lvl },
     { label: 'User Error Rate', value: formatRate(userErrorRate, '/s'), level: errorLevel },
@@ -343,6 +385,7 @@ export function buildInsightSnapshot(params: {
   if (f1Level >= 3) pushAlert(f1Level, 'card-F1', 'F1', `F1 Protocol err ${formatRate(userErrorRate)}`)
   details.F1 = [
     { label: 'HTTP QPS / P99', value: `${formatRate(t.httpQps)} · ${formatDurationMs(t.httpP99Ms)}` },
+    { label: 'InfluxDB Write QPS', value: formatRate(t.influxWriteQps) },
     { label: 'gRPC QPS / P99', value: `${formatRate(t.grpcQps)} · ${formatDurationMs(t.grpcP99Ms)}` },
     { label: 'MySQL QPS / Conns', value: `${formatRate(t.mysqlQps)} · ${t.mysqlConns ?? '—'}` },
     { label: 'PostgreSQL QPS / Conns', value: `${formatRate(t.pgQps)} · ${t.pgConns ?? '—'}` },
@@ -408,14 +451,32 @@ export function buildInsightSnapshot(params: {
   ]
 
   // F5 Operator
-  const f5Level = levelByErrorOrActivity(t.flowMirrorDroppedRate, 3, Boolean(totalWriteRows && totalWriteRows > 0))
-  if (f5Level >= 3) pushAlert(f5Level, 'card-F5', 'F5', `F5 Flow mirror drop ${formatRate(t.flowMirrorDroppedRate)}`)
+  const f5PendingLvl: WatermarkLevel = t.flowMirrorPendingRows !== null && t.flowMirrorPendingRows > 10_000 ? 3 : 0
+  const f5Level = maxLevel(
+    f5PendingLvl,
+    levelByErrorOrActivity(t.flowMirrorDroppedRate, 3, Boolean(totalWriteRows && totalWriteRows > 0))
+  )
+  if (f5Level >= 3) {
+    pushAlert(
+      f5Level,
+      'card-F5',
+      'F5',
+      t.flowMirrorDroppedRate && t.flowMirrorDroppedRate > 0
+        ? `F5 Flow mirror drop ${formatRate(t.flowMirrorDroppedRate)}`
+        : `F5 Flow mirror pending ${formatCompactNumber(t.flowMirrorPendingRows)}`
+    )
+  }
   details.F5 = [
     { label: 'Ingest Rows Rate', value: formatRate(totalWriteRows, ' rows/s') },
     { label: 'Bulk Insert Throughput', value: formatBytesPerSec(t.bulkBytesRate) },
     { label: 'Auto Create / Alter Tables', value: formatRate(t.autoDdlRate) },
     { label: 'Delete Rows Rate', value: formatRate(t.deleteRowsRate, ' rows/s') },
     { label: 'Flow Dirty-Window Mirror', value: formatRate(t.flowMirrorRate) },
+    {
+      label: 'Flow Mirror Pending Rows',
+      value: formatCompactNumber(t.flowMirrorPendingRows),
+      level: f5PendingLvl > 0 ? f5PendingLvl : undefined,
+    },
     {
       label: 'Flow Mirror Dropped',
       value: formatRate(t.flowMirrorDroppedRate),
@@ -611,15 +672,47 @@ export function buildInsightSnapshot(params: {
   ]
 
   // D5 WAL
-  const d5Level: WatermarkLevel = t.walFailing
-    ? 5
-    : getLatencyLevel(t.walSyncP99Ms, { normal: 5, warn: 15, high: 40, critical: 100 })
-  if (d5Level >= 3) pushAlert(d5Level, 'card-D5', 'D5', `D5 WAL sync ${formatDurationMs(t.walSyncP99Ms)}`)
-  details.D5 = [
+  let d5Level: WatermarkLevel = getLatencyLevel(t.walSyncP99Ms, { normal: 5, warn: 15, high: 40, critical: 100 })
+  if (t.walFailing || (t.walRejectedAppendsRate && t.walRejectedAppendsRate > 0)) {
+    d5Level = 5
+  } else if (t.walStalledAppendsRate && t.walStalledAppendsRate > 0) {
+    d5Level = maxLevel(d5Level, 4)
+  }
+  if (d5Level >= 3) {
+    const d5Reason =
+      t.walRejectedAppendsRate && t.walRejectedAppendsRate > 0
+        ? `D5 WAL reject ${formatRate(t.walRejectedAppendsRate)}`
+        : `D5 WAL sync ${formatDurationMs(t.walSyncP99Ms)}`
+    pushAlert(d5Level, 'card-D5', 'D5', d5Reason)
+  }
+  const d5Rows: DetailMetricRow[] = [
     { label: 'WAL Engine', value: t.walEngine },
     { label: 'WAL Write Throughput', value: formatBytesPerSec(t.walWriteBytesRate) },
     { label: 'WAL Sync P99', value: formatDurationMs(t.walSyncP99Ms), level: d5Level },
   ]
+  if (t.walLogFileCount !== null) {
+    d5Rows.push({
+      label: t.walEngine.includes('Object') ? 'WAL Indexed Objects' : 'WAL Log Files',
+      value: formatCompactNumber(t.walLogFileCount),
+    })
+  }
+  if (t.walLogEntryCount !== null) {
+    d5Rows.push({ label: 'WAL Log Entries', value: formatCompactNumber(t.walLogEntryCount) })
+  }
+  if (t.walMemUsageBytes !== null) {
+    d5Rows.push({ label: 'WAL Memory Usage', value: formatBytes(t.walMemUsageBytes) })
+  }
+  if (t.walUnpersistedBytes !== null) {
+    d5Rows.push({ label: 'WAL Unpersisted Bytes', value: formatBytes(t.walUnpersistedBytes) })
+  }
+  if (t.walStalledAppendsRate !== null || t.walRejectedAppendsRate !== null) {
+    d5Rows.push({
+      label: 'WAL Stalled / Rejected Appends',
+      value: `${formatRate(t.walStalledAppendsRate)} / ${formatRate(t.walRejectedAppendsRate)}`,
+      level: d5Level >= 4 ? d5Level : undefined,
+    })
+  }
+  details.D5 = d5Rows
 
   // D6 Write Buffer / Memtable
   const wbPct =
@@ -666,17 +759,47 @@ export function buildInsightSnapshot(params: {
           getLatencyLevel(rWaterfall.totalAvgMs, { normal: 20, warn: 80, high: 200, critical: 500 })
         )
   if (d9Level >= 3) pushAlert(d9Level, 'card-D9', 'D9', `D9 Scan ${formatDurationMs(rWaterfall.totalAvgMs)}`)
-  details.D9 = [
+  const rowsBeforeFilter = t.rowsInRowGroupByType.before_filtering ?? null
+  const rowsAfterFilter = t.rowsInRowGroupByType.after_filtering ?? null
+  const rowFilterDropPct =
+    rowsBeforeFilter !== null && rowsBeforeFilter > 0 && rowsAfterFilter !== null
+      ? Math.max(0, Math.min(100, ((rowsBeforeFilter - rowsAfterFilter) / rowsBeforeFilter) * 100))
+      : null
+  const mergeDedupRate = t.mergeFilterRowsByType.dedup ?? null
+
+  const d9Rows: DetailMetricRow[] = [
     { label: 'Scan Avg Latency', value: formatDurationMs(rWaterfall.totalAvgMs), level: d9Level },
     ...rWaterfall.stages.map((st) => ({ label: `Stage: ${st.stage}`, value: formatDurationMs(st.avgMs) })),
+    { label: 'In-Progress Scans', value: formatCompactNumber(t.inProgressScans) },
+    {
+      label: 'SSTs / Scan (Avg / P99)',
+      value:
+        t.readSstCountAvg !== null || t.readSstCountP99 !== null
+          ? `${formatCompactNumber(t.readSstCountAvg)} / ${formatCompactNumber(t.readSstCountP99)}`
+          : '—',
+    },
     { label: 'Row-Group Pruning Rate', value: formatPercent(pruneRatePct) },
     { label: 'Read Rows Rate', value: formatRate(t.readRowsRate, ' rows/s') },
+  ]
+  if (rowsBeforeFilter !== null) {
+    d9Rows.push({
+      label: 'Row-Group Rows (Before / Filtered)',
+      value: `${formatRate(rowsBeforeFilter, ' rows/s')}${
+        rowFilterDropPct !== null ? ` (${formatPercent(rowFilterDropPct, 1)} filtered)` : ''
+      }`,
+    })
+  }
+  if (mergeDedupRate !== null) {
+    d9Rows.push({ label: 'Merge Dedup Filtered Rows', value: formatRate(mergeDedupRate, ' rows/s') })
+  }
+  d9Rows.push(
     { label: 'Scan Memory Usage', value: formatBytes(t.scanMemBytes) },
     {
       label: 'Scan Rejected / Exhausted',
       value: `${formatRate(t.scanRejectedRate)} / ${formatRate(t.scanExhaustedRate)}`,
-    },
-  ]
+    }
+  )
+  details.D9 = d9Rows
 
   // D10 Index
   const invP99 = t.indexApplyP99MsByType.inverted_index ?? t.indexApplyP99MsByType.inverted ?? null
@@ -778,13 +901,35 @@ export function buildInsightSnapshot(params: {
 
   const d11Level: WatermarkLevel = caches.length > 0 ? maxLevel(...caches.map((c) => c.level)) : 0
   if (d11Level >= 3) pushAlert(d11Level, 'card-D11', 'D11', `D11 Cache hit rate low`)
-  details.D11 = caches.map((c) => ({
-    label: c.label,
-    value: `${formatPercent(c.hitRatePct)} · ${formatBytes(c.bytes)}${
-      c.capacityBytes ? ` / ${formatBytes(c.capacityBytes)}` : ''
-    }`,
-    level: c.level,
-  }))
+  const totalSizeEvictions = Object.values(t.cacheSizeEvictionByType).reduce((acc, v) => acc + v, 0)
+  details.D11 = [
+    ...caches.map((c) => {
+      const evictRate = t.cacheEvictionByType[c.type] ?? 0
+      const sizeEvictRate = t.cacheSizeEvictionByType[c.type] ?? 0
+      let evictSuffix = ''
+      if (sizeEvictRate > 0) {
+        evictSuffix = ` · size-evict ${formatRate(sizeEvictRate)}`
+      } else if (evictRate > 0) {
+        evictSuffix = ` · evict ${formatRate(evictRate)}`
+      }
+      return {
+        label: c.label,
+        value: `${formatPercent(c.hitRatePct)} · ${formatBytes(c.bytes)}${
+          c.capacityBytes ? ` / ${formatBytes(c.capacityBytes)}` : ''
+        }${evictSuffix}`,
+        level: c.level,
+      }
+    }),
+    ...(Object.keys(t.cacheEvictionByType).length > 0
+      ? [
+          {
+            label: 'Capacity-Driven Evictions (size)',
+            value: formatRate(totalSizeEvictions),
+            level: totalSizeEvictions > 50 ? (3 as WatermarkLevel) : undefined,
+          },
+        ]
+      : []),
+  ]
 
   // Background Tasks: D7, D8, D12, D14, D16
   const flushLvl = computeFlushLevel(t.flushFailureRate, t.flushInflight)
@@ -862,15 +1007,65 @@ export function buildInsightSnapshot(params: {
     },
   ]
 
+  const flushReasonRows: DetailMetricRow[] = Object.entries(t.flushRequestsByReason)
+    .filter(([, rate]) => rate > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([reason, rate]) => ({
+      label: `Flush Reason: ${reason}`,
+      value: formatRate(rate),
+      level: /EngineFull|MemtableFull/i.test(reason) ? (3 as WatermarkLevel) : undefined,
+    }))
+
   details.D7 = [
     { label: 'In-flight Flushes', value: formatCompactNumber(t.flushInflight) },
     { label: 'Flush Throughput', value: formatBytesPerSec(t.flushBytesRate) },
+    { label: 'Flushed SST Files Rate', value: formatRate(t.flushFilesRate, ' f/s') },
     { label: 'Flush P99 Latency', value: formatDurationMs(t.flushP99Ms) },
     { label: 'Flush Failures', value: formatRate(t.flushFailureRate), level: flushLvl },
+    ...flushReasonRows,
   ]
+
+  const compStageRows: DetailMetricRow[] = Object.entries(t.compactionStageAvgMs)
+    .filter(([, ms]) => ms > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([stage, ms]) => ({
+      label: `Stage: ${stage}`,
+      value: formatDurationMs(ms),
+    }))
+
+  const l0SstFiles = t.sstFilesByLevel['0'] ?? null
+  const l1SstFiles = t.sstFilesByLevel['1'] ?? null
+
   details.D8 = [
     { label: 'In-flight Compactions', value: formatCompactNumber(t.compactionInflight ?? info.compactionTasksCount) },
-    { label: 'Ready Units', value: formatCompactNumber(t.compactionReadyUnits) },
+    {
+      label: 'Ready / Admitted Units',
+      value: `${formatCompactNumber(t.compactionReadyUnits)} / ${formatCompactNumber(t.compactionAdmittedUnits)}`,
+    },
+    { label: 'Compaction Duration P99', value: formatDurationMs(t.compactionTotalP99Ms) },
+    {
+      label: 'Admission / Memory Wait P99',
+      value: `${formatDurationMs(t.compactionAdmissionWaitP99Ms)} / ${formatDurationMs(t.compactionMemWaitP99Ms)}`,
+    },
+    ...(t.regionCompactionProgressAvgPct !== null
+      ? [
+          {
+            label: 'L1 Compaction Progress (Avg / Min)',
+            value: `${formatPercent(t.regionCompactionProgressAvgPct, 0)} / ${formatPercent(
+              t.regionCompactionProgressMinPct,
+              0
+            )}`,
+          },
+        ]
+      : []),
+    ...(l0SstFiles !== null || l1SstFiles !== null
+      ? [
+          {
+            label: 'Visible SST Files (L0 / L1)',
+            value: `L0 ${formatCompactNumber(l0SstFiles ?? 0)} / L1 ${formatCompactNumber(l1SstFiles ?? 0)}`,
+          },
+        ]
+      : []),
     {
       label: 'Compaction Memory',
       value: t.compactionMemLimitBytes
@@ -889,18 +1084,44 @@ export function buildInsightSnapshot(params: {
       label: 'Failures / Mem Rejects',
       value: `${formatRate(t.compactionFailureRate)} / ${formatRate(t.compactionMemRejectedRate)}`,
     },
+    ...compStageRows,
   ]
   details.D12 = [{ label: 'Manifest Op P99', value: formatDurationMs(t.manifestP99Ms), level: manifestLvl }]
   details.D14 = [
     { label: 'GC Runs Rate', value: formatRate(t.gcRunsRate) },
     { label: 'Files Deleted Rate', value: formatRate(t.gcDeletedFilesRate) },
+    { label: 'Referenced SST Files', value: formatCompactNumber(t.gcRefFileCount) },
+    { label: 'GC Duration P99', value: formatDurationMs(t.gcDurationP99Ms) },
     { label: 'GC Errors Rate', value: formatRate(t.gcErrorRate), level: gcLvl },
   ]
-  details.D16 = [
+
+  const d16Rows: DetailMetricRow[] = [
     { label: 'Alive Threads', value: formatCompactNumber(t.threadsAlive) },
     { label: 'Idle Threads', value: formatCompactNumber(t.threadsIdle) },
     { label: 'Idle Ratio', value: formatPercent(threadsIdlePct, 0), level: thrLvl },
   ]
+  if (t.workloadSchedulerEnabled) {
+    d16Rows.push({
+      label: 'Workload Scheduler (Active Polls)',
+      value: `Enabled · ${formatCompactNumber(t.workloadSchedulerActivePolls)} active`,
+    })
+    const wlNames = Array.from(
+      new Set([
+        ...Object.keys(t.workloadSchedulerQueuedByWorkload),
+        ...Object.keys(t.workloadSchedulerWaitMsRateByWorkload),
+      ])
+    ).sort()
+    wlNames.forEach((wl) => {
+      const queued = t.workloadSchedulerQueuedByWorkload[wl] ?? 0
+      const waitMs = t.workloadSchedulerWaitMsRateByWorkload[wl] ?? 0
+      d16Rows.push({
+        label: `Scheduler [${wl}] Queue / Wait`,
+        value: `${formatCompactNumber(queued)} queued · ${formatDurationMs(waitMs)}/s`,
+        level: queued > 0 ? (3 as WatermarkLevel) : undefined,
+      })
+    })
+  }
+  details.D16 = d16Rows
 
   const writeRejectRate = zeroIfLive(t.writeRejectRate)
   const opendalErrorRate = zeroIfLive(t.opendalErrorRate)
@@ -910,15 +1131,33 @@ export function buildInsightSnapshot(params: {
 
   const opReadQps = sumOpMap(t.opendalQpsByOp, /read/i)
   const opReadBytes = sumOpMap(t.opendalBytesByOp, /read/i)
+  const opReadP99Ms = maxOpMap(t.opendalP99MsByOp, /read/i)
+  const opReadTtfbP99Ms = maxOpMap(t.opendalTtfbP99MsByOp, /read/i)
   const opWriteQps = sumOpMap(t.opendalQpsByOp, /write/i)
   const opWriteBytes = sumOpMap(t.opendalBytesByOp, /write/i)
+  const opWriteP99Ms = maxOpMap(t.opendalP99MsByOp, /write/i)
   const opListQps = sumOpMap(t.opendalQpsByOp, /list/i)
-  const d13Level = levelByErrorOrActivity(opendalErrorRate, 5, Boolean(opReadQps || opWriteQps))
-  if (d13Level >= 5) pushAlert(5, 'card-D13', 'D13', `D13 OpenDAL Error ${formatRate(opendalErrorRate)}`)
+  const opInFlightOps = sumOpMap(t.opendalExecutingByOp, /.*/)
+  const opReadLatLvl = getLatencyLevel(opReadP99Ms, { normal: 25, warn: 250, high: 800, critical: 2000 })
+  const opWriteLatLvl = getLatencyLevel(opWriteP99Ms, { normal: 50, warn: 400, high: 1200, critical: 3000 })
+  const d13Level: WatermarkLevel =
+    opendalErrorRate && opendalErrorRate > 0
+      ? 5
+      : maxLevel(opReadLatLvl, opWriteLatLvl, levelByActivity(Boolean(opReadQps || opWriteQps)))
+  if (d13Level >= 3) {
+    const d13Msg =
+      opendalErrorRate && opendalErrorRate > 0
+        ? `D13 OpenDAL Error ${formatRate(opendalErrorRate)}`
+        : `D13 OpenDAL P99 ${formatDurationMs(Math.max(opReadP99Ms ?? 0, opWriteP99Ms ?? 0))}`
+    pushAlert(d13Level, 'card-D13', 'D13', d13Msg)
+  }
   details.D13 = [
     { label: 'Read QPS / Bandwidth', value: `${formatRate(opReadQps)} · ${formatBytesPerSec(opReadBytes)}` },
+    { label: 'Read P99 / TTFB P99', value: `${formatDurationMs(opReadP99Ms)} / ${formatDurationMs(opReadTtfbP99Ms)}` },
     { label: 'Write QPS / Bandwidth', value: `${formatRate(opWriteQps)} · ${formatBytesPerSec(opWriteBytes)}` },
+    { label: 'Write P99 Latency', value: formatDurationMs(opWriteP99Ms), level: opWriteLatLvl },
     { label: 'List QPS', value: formatRate(opListQps) },
+    { label: 'In-flight Storage Ops', value: formatCompactNumber(opInFlightOps) },
     { label: 'Storage Errors (excl. NotFound)', value: formatRate(opendalErrorRate), level: d13Level },
   ]
 
@@ -1002,6 +1241,25 @@ export function buildInsightSnapshot(params: {
       label: 'Parquet SST Size / Files',
       value: `${formatBytes(info.sstBytes)} (${formatCompactNumber(info.sstNum)} files)`,
     },
+    ...(l0SstFiles !== null || l1SstFiles !== null
+      ? [
+          {
+            label: 'SST Files by Level (L0 / L1)',
+            value: `L0 ${formatCompactNumber(l0SstFiles ?? 0)} / L1 ${formatCompactNumber(l1SstFiles ?? 0)}`,
+          },
+        ]
+      : []),
+    ...(t.regionCompactionProgressAvgPct !== null
+      ? [
+          {
+            label: 'L1 Compaction Progress (Avg / Min)',
+            value: `${formatPercent(t.regionCompactionProgressAvgPct, 0)} / ${formatPercent(
+              t.regionCompactionProgressMinPct,
+              0
+            )}`,
+          },
+        ]
+      : []),
     { label: 'Index Size', value: formatBytes(info.indexBytes) },
     { label: 'Manifest Size', value: formatBytes(info.manifestBytes) },
     { label: 'Memtable Size', value: formatBytes(info.memtableBytes) },
@@ -1031,8 +1289,27 @@ export function buildInsightSnapshot(params: {
         : `FL2 Flow ${formatDurationMs(t.flowBatchQueryP99Ms)}`
     )
   }
-  details.FL1 = [{ label: 'Dirty Windows', value: formatCompactNumber(t.flowDirtyWindows) }]
-  details.FL2 = [{ label: 'Batch Query P99', value: formatDurationMs(t.flowBatchQueryP99Ms), level: flowLevel }]
+  details.FL1 = [
+    { label: 'Dirty Windows', value: formatCompactNumber(t.flowDirtyWindows) },
+    ...(t.flowQueryWindowAvgSecs !== null
+      ? [{ label: 'Avg Query Window Size', value: formatDurationMs(t.flowQueryWindowAvgSecs * 1000) }]
+      : []),
+    ...(t.flowStalledWindowAvgSecs !== null
+      ? [
+          {
+            label: 'Stalled Window Lag',
+            value: formatDurationMs(t.flowStalledWindowAvgSecs * 1000),
+            level: t.flowStalledWindowAvgSecs >= 60 ? (3 as WatermarkLevel) : undefined,
+          },
+        ]
+      : []),
+  ]
+  details.FL2 = [
+    { label: 'Batch Query Avg', value: formatDurationMs(t.flowBatchQueryP99Ms), level: flowLevel },
+    ...(t.flowSlowQueryP99Ms !== null
+      ? [{ label: 'Slow Query P99', value: formatDurationMs(t.flowSlowQueryP99Ms) }]
+      : []),
+  ]
   details.FL3 = [
     { label: 'Flow In / Out Rows', value: `${formatRate(t.flowInRowsRate)} / ${formatRate(t.flowOutRowsRate)}` },
     { label: 'Batching Errors', value: formatRate(flowErrorRate), level: flowLevel },
@@ -1123,6 +1400,9 @@ export function buildInsightSnapshot(params: {
       threadsAlive: t.threadsAlive,
       threadsIdle: t.threadsIdle,
       threadsIdlePct,
+      openFds: t.openFds,
+      maxFds: t.maxFds,
+      fdPct,
     },
     control: {
       databases: info.databases,
@@ -1248,6 +1528,8 @@ export function buildInsightSnapshot(params: {
         engine: t.walEngine,
         writeBytesRate: t.walWriteBytesRate,
         syncP99Ms: t.walSyncP99Ms,
+        logFileCount: t.walLogFileCount,
+        unpersistedBytes: t.walUnpersistedBytes,
         failing: t.walFailing,
         level: d5Level,
       },
@@ -1265,6 +1547,8 @@ export function buildInsightSnapshot(params: {
         totalAvgMs: rWaterfall.totalAvgMs,
         pruneRatePct,
         readRowsRate: t.readRowsRate,
+        inProgressScans: t.inProgressScans,
+        readSstCountAvg: t.readSstCountAvg,
         scanMemBytes: t.scanMemBytes,
         scanMemPct,
         scanRejectedRate: t.scanRejectedRate,
@@ -1288,9 +1572,12 @@ export function buildInsightSnapshot(params: {
         scheme: backendLabel,
         readQps: opReadQps,
         readBytesRate: opReadBytes,
+        readP99Ms: opReadP99Ms,
         writeQps: opWriteQps,
         writeBytesRate: opWriteBytes,
+        writeP99Ms: opWriteP99Ms,
         listQps: opListQps,
+        inFlightOps: opInFlightOps,
         errorRate: opendalErrorRate,
         level: d13Level,
       },
@@ -1309,6 +1596,9 @@ export function buildInsightSnapshot(params: {
       objectBytes,
       sstBytes: info.sstBytes,
       sstNum: info.sstNum,
+      l0SstFiles,
+      l1SstFiles,
+      compactionProgressAvgPct: t.regionCompactionProgressAvgPct,
       sstSharePct,
       indexBytes: info.indexBytes,
       indexSharePct,

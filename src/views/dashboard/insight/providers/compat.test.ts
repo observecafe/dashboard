@@ -276,6 +276,100 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
     // merge_scan_regions delta: (40-10) / (20-10) = 3 regions
     expect(provider.getModuleTrend('F7').map((p) => p.value)).toEqual([3])
   })
+
+  it('extracts P0/P1 standalone telemetry (FD, jemalloc, WAL backlog, SST levels, OpenDAL P99, table_batcher)', async () => {
+    const baseMs = 1_700_000_000_000
+    const provider = new DirectMetricsProvider()
+    provider.attachHost('http://localhost:4000')
+
+    vi.spyOn(axios, 'get')
+      .mockResolvedValueOnce(
+        [
+          'process_open_fds 850',
+          'process_max_fds 1000',
+          'sys_jemalloc_allocated 104857600',
+          'sys_jemalloc_resident 209715200',
+          'greptime_table_batcher_pending_rows 120',
+          'greptime_table_operator_mirror_pending_rows 45',
+          'raft_engine_log_file_count{type="append"} 4',
+          'raft_engine_log_entry_count{type="append"} 512',
+          'raft_engine_memory_usage 16384',
+          'greptime_mito_region_sst_files{level="0",region_id="1"} 3',
+          'greptime_mito_region_sst_files{level="1",region_id="1"} 12',
+          'greptime_mito_region_compaction_progress{region_id="1"} 0.8',
+          'greptime_mito_region_compaction_progress{region_id="2"} 0.4',
+          'greptime_mito_in_progress_scan{partition="0",type="SeqScan"} 2',
+          'greptime_mito_read_sst_count_sum 10',
+          'greptime_mito_read_sst_count_count 5',
+          'greptime_mito_cache_eviction{cause="size",type="page"} 10',
+          'opendal_operation_duration_seconds_bucket{operation="read",scheme="s3",le="0.1"} 10',
+          'opendal_operation_duration_seconds_bucket{operation="read",scheme="s3",le="0.5"} 10',
+          'opendal_operation_duration_seconds_bucket{operation="read",scheme="s3",le="+Inf"} 10',
+          'opendal_operation_duration_seconds_count{operation="read",scheme="s3"} 10',
+          'opendal_operation_executing{operation="read",scheme="s3"} 3',
+          'greptime_gc_ref_file_count 24',
+          'greptime_workload_scheduler_enabled 1',
+          'greptime_workload_scheduler_queued_tasks{workload="query"} 4',
+        ].join('\n') as any
+      )
+      .mockResolvedValueOnce(
+        [
+          'process_open_fds 850',
+          'process_max_fds 1000',
+          'sys_jemalloc_allocated 104857600',
+          'sys_jemalloc_resident 209715200',
+          'greptime_table_batcher_pending_rows 120',
+          'greptime_table_operator_mirror_pending_rows 45',
+          'raft_engine_log_file_count{type="append"} 4',
+          'raft_engine_log_entry_count{type="append"} 512',
+          'raft_engine_memory_usage 16384',
+          'greptime_mito_region_sst_files{level="0",region_id="1"} 3',
+          'greptime_mito_region_sst_files{level="1",region_id="1"} 12',
+          'greptime_mito_region_compaction_progress{region_id="1"} 0.8',
+          'greptime_mito_region_compaction_progress{region_id="2"} 0.4',
+          'greptime_mito_in_progress_scan{partition="0",type="SeqScan"} 2',
+          'greptime_mito_read_sst_count_sum 25',
+          'greptime_mito_read_sst_count_count 10',
+          'greptime_mito_cache_eviction{cause="size",type="page"} 40',
+          'opendal_operation_duration_seconds_bucket{operation="read",scheme="s3",le="0.1"} 15',
+          'opendal_operation_duration_seconds_bucket{operation="read",scheme="s3",le="0.5"} 20',
+          'opendal_operation_duration_seconds_bucket{operation="read",scheme="s3",le="+Inf"} 20',
+          'opendal_operation_duration_seconds_count{operation="read",scheme="s3"} 20',
+          'opendal_operation_executing{operation="read",scheme="s3"} 3',
+          'greptime_gc_ref_file_count 24',
+          'greptime_workload_scheduler_enabled 1',
+          'greptime_workload_scheduler_queued_tasks{workload="query"} 4',
+        ].join('\n') as any
+      )
+
+    const nowSpy = vi.spyOn(Date, 'now')
+    nowSpy.mockReturnValue(baseMs)
+    await provider.sample()
+    nowSpy.mockReturnValue(baseMs + 10_000)
+    await provider.sample()
+
+    const t = provider.extractTelemetry()
+    expect(t.openFds).toBe(850)
+    expect(t.maxFds).toBe(1000)
+    expect(t.jemallocAllocatedBytes).toBe(104857600)
+    expect(t.hasPrwMetrics).toBe(true)
+    expect(t.prwPendingRows).toBe(120)
+    expect(t.flowMirrorPendingRows).toBe(45)
+    expect(t.walLogFileCount).toBe(4)
+    expect(t.walLogEntryCount).toBe(512)
+    expect(t.sstFilesByLevel['0']).toBe(3)
+    expect(t.sstFilesByLevel['1']).toBe(12)
+    expect(t.regionCompactionProgressAvgPct).toBeCloseTo(60, 1)
+    expect(t.regionCompactionProgressMinPct).toBeCloseTo(40, 1)
+    expect(t.inProgressScans).toBe(2)
+    expect(t.readSstCountAvg).toBeCloseTo(3, 1) // (25-10)/(10-5)
+    expect(t.cacheSizeEvictionByType.page).toBeCloseTo(3, 1) // (40-10)/10s
+    expect(t.opendalP99MsByOp.read).toBeGreaterThan(400)
+    expect(t.opendalExecutingByOp.read).toBe(3)
+    expect(t.gcRefFileCount).toBe(24)
+    expect(t.workloadSchedulerEnabled).toBe(true)
+    expect(t.workloadSchedulerQueuedByWorkload.query).toBe(4)
+  })
 })
 
 describe('SQL error classification', () => {

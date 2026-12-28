@@ -6,6 +6,14 @@ export interface TelemetryMetrics {
   processCpuPct: number | null
   processMemBytes: number | null
   processMemLimitBytes: number | null
+  cgroupsMemBytes: number | null
+  openFds: number | null
+  maxFds: number | null
+  jemallocAllocatedBytes: number | null
+  jemallocActiveBytes: number | null
+  jemallocResidentBytes: number | null
+  jemallocRetainedBytes: number | null
+  jemallocMetadataBytes: number | null
   threadsAlive: number | null
   threadsIdle: number | null
 
@@ -63,6 +71,7 @@ export interface TelemetryMetrics {
   autoDdlRate: number | null
   deleteRowsRate: number | null
   flowMirrorRate: number | null
+  flowMirrorPendingRows: number | null
   flowMirrorDroppedRate: number | null
 
   // F6 Query Engine & F7 MergeScan
@@ -102,6 +111,12 @@ export interface TelemetryMetrics {
   walEngine: string
   walWriteBytesRate: number | null
   walSyncP99Ms: number | null
+  walLogFileCount: number | null
+  walLogEntryCount: number | null
+  walMemUsageBytes: number | null
+  walUnpersistedBytes: number | null
+  walStalledAppendsRate: number | null
+  walRejectedAppendsRate: number | null
   walFailing: boolean
 
   // D6 Memtable / Write Buffer
@@ -112,21 +127,36 @@ export interface TelemetryMetrics {
   // D7 Flush & D8 Compaction
   flushInflight: number | null
   flushBytesRate: number | null
+  flushFilesRate: number | null
   flushP99Ms: number | null
   flushFailureRate: number | null
+  flushRequestsByReason: Record<string, number>
   compactionInflight: number | null
   compactionReadyUnits: number | null
+  compactionAdmittedUnits: number | null
   compactionMemInUseBytes: number | null
   compactionMemLimitBytes: number | null
+  compactionTotalP99Ms: number | null
+  compactionAdmissionWaitP99Ms: number | null
+  compactionMemWaitP99Ms: number | null
+  compactionStageAvgMs: Record<string, number>
   compactionFailureRate: number | null
   compactionMemRejectedRate: number | null
   compactionInputBytesRate: number | null
   compactionOutputBytesRate: number | null
+  sstFilesByLevel: Record<string, number>
+  regionCompactionProgressAvgPct: number | null
+  regionCompactionProgressMinPct: number | null
 
   // D9 Scan & D10 Index
   readStageAvgMs: Record<string, number>
   readRowsRate: number | null
+  inProgressScans: number | null
+  readSstCountAvg: number | null
+  readSstCountP99: number | null
   rowGroupsByType: Record<string, number>
+  rowsInRowGroupByType: Record<string, number>
+  mergeFilterRowsByType: Record<string, number>
   scanMemBytes: number | null
   scanRejectedRate: number | null
   scanExhaustedRate: number | null
@@ -139,22 +169,36 @@ export interface TelemetryMetrics {
   cacheMissByType: Record<string, number>
   cacheBytesByType: Record<string, number>
   cacheCapacityByType: Record<string, number>
+  cacheEvictionByType: Record<string, number>
+  cacheSizeEvictionByType: Record<string, number>
   totalCacheBytes: number | null
 
-  // D12 Manifest, D13 OpenDAL, D14 GC
+  // D12 Manifest, D13 OpenDAL, D14 GC, D16 Scheduler
   manifestP99Ms: number | null
   opendalScheme: string
   opendalQpsByOp: Record<string, number>
   opendalBytesByOp: Record<string, number>
+  opendalP99MsByOp: Record<string, number>
+  opendalTtfbP99MsByOp: Record<string, number>
+  opendalExecutingByOp: Record<string, number>
   opendalErrorRate: number | null
   gcRunsRate: number | null
   gcDeletedFilesRate: number | null
   gcErrorRate: number | null
+  gcRefFileCount: number | null
+  gcDurationP99Ms: number | null
+  workloadSchedulerEnabled: boolean
+  workloadSchedulerActivePolls: number | null
+  workloadSchedulerQueuedByWorkload: Record<string, number>
+  workloadSchedulerWaitMsRateByWorkload: Record<string, number>
 
   // Flownode
   flowTaskCount: number | null
   flowDirtyWindows: number | null
   flowBatchQueryP99Ms: number | null
+  flowQueryWindowAvgSecs: number | null
+  flowStalledWindowAvgSecs: number | null
+  flowSlowQueryP99Ms: number | null
   flowInRowsRate: number | null
   flowOutRowsRate: number | null
   flowErrorRate: number | null
@@ -165,6 +209,14 @@ export function createEmptyTelemetry(): TelemetryMetrics {
     processCpuPct: null,
     processMemBytes: null,
     processMemLimitBytes: null,
+    cgroupsMemBytes: null,
+    openFds: null,
+    maxFds: null,
+    jemallocAllocatedBytes: null,
+    jemallocActiveBytes: null,
+    jemallocResidentBytes: null,
+    jemallocRetainedBytes: null,
+    jemallocMetadataBytes: null,
     threadsAlive: null,
     threadsIdle: null,
     ingestRowsRate: null,
@@ -212,6 +264,7 @@ export function createEmptyTelemetry(): TelemetryMetrics {
     autoDdlRate: null,
     deleteRowsRate: null,
     flowMirrorRate: null,
+    flowMirrorPendingRows: null,
     flowMirrorDroppedRate: null,
     queryStageAvgMs: {},
     queryMemUsageBytes: null,
@@ -241,25 +294,46 @@ export function createEmptyTelemetry(): TelemetryMetrics {
     walEngine: 'RaftEngine',
     walWriteBytesRate: null,
     walSyncP99Ms: null,
+    walLogFileCount: null,
+    walLogEntryCount: null,
+    walMemUsageBytes: null,
+    walUnpersistedBytes: null,
+    walStalledAppendsRate: null,
+    walRejectedAppendsRate: null,
     walFailing: false,
     writeBufferBytes: null,
     activeSeries: null,
     fieldBuilders: null,
     flushInflight: null,
     flushBytesRate: null,
+    flushFilesRate: null,
     flushP99Ms: null,
     flushFailureRate: null,
+    flushRequestsByReason: {},
     compactionInflight: null,
     compactionReadyUnits: null,
+    compactionAdmittedUnits: null,
     compactionMemInUseBytes: null,
     compactionMemLimitBytes: null,
+    compactionTotalP99Ms: null,
+    compactionAdmissionWaitP99Ms: null,
+    compactionMemWaitP99Ms: null,
+    compactionStageAvgMs: {},
     compactionFailureRate: null,
     compactionMemRejectedRate: null,
     compactionInputBytesRate: null,
     compactionOutputBytesRate: null,
+    sstFilesByLevel: {},
+    regionCompactionProgressAvgPct: null,
+    regionCompactionProgressMinPct: null,
     readStageAvgMs: {},
     readRowsRate: null,
+    inProgressScans: null,
+    readSstCountAvg: null,
+    readSstCountP99: null,
     rowGroupsByType: {},
+    rowsInRowGroupByType: {},
+    mergeFilterRowsByType: {},
     scanMemBytes: null,
     scanRejectedRate: null,
     scanExhaustedRate: null,
@@ -270,18 +344,32 @@ export function createEmptyTelemetry(): TelemetryMetrics {
     cacheMissByType: {},
     cacheBytesByType: {},
     cacheCapacityByType: {},
+    cacheEvictionByType: {},
+    cacheSizeEvictionByType: {},
     totalCacheBytes: null,
     manifestP99Ms: null,
     opendalScheme: '',
     opendalQpsByOp: {},
     opendalBytesByOp: {},
+    opendalP99MsByOp: {},
+    opendalTtfbP99MsByOp: {},
+    opendalExecutingByOp: {},
     opendalErrorRate: null,
     gcRunsRate: null,
     gcDeletedFilesRate: null,
     gcErrorRate: null,
+    gcRefFileCount: null,
+    gcDurationP99Ms: null,
+    workloadSchedulerEnabled: false,
+    workloadSchedulerActivePolls: null,
+    workloadSchedulerQueuedByWorkload: {},
+    workloadSchedulerWaitMsRateByWorkload: {},
     flowTaskCount: null,
     flowDirtyWindows: null,
     flowBatchQueryP99Ms: null,
+    flowQueryWindowAvgSecs: null,
+    flowStalledWindowAvgSecs: null,
+    flowSlowQueryP99Ms: null,
     flowInRowsRate: null,
     flowOutRowsRate: null,
     flowErrorRate: null,

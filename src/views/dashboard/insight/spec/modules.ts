@@ -85,7 +85,12 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql: 'greptime_prom_store_pending_rows\nrate(greptime_pending_rows_flush_dropped_rows[1m])',
     trendMetric: {
       kind: 'gauge',
-      candidates: ['greptime_prom_store_pending_rows', 'greptime_prom_store_pending_batches'],
+      candidates: [
+        'greptime_prom_store_pending_rows',
+        'greptime_table_batcher_pending_rows',
+        'greptime_prom_store_pending_batches',
+        'greptime_table_batcher_pending_batches',
+      ],
       unit: 'rows',
     },
   },

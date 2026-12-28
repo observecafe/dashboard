@@ -192,4 +192,50 @@ describe('buildInsightSnapshot (Standalone mode)', () => {
     expect(snap.control.tables).toBe(18)
     expect(snap.storage.sstBytes).toBe(80 * 1024 ** 3)
   })
+
+  it('surfaces P0/P1 alerts and L3 breakdowns (FD pressure, OpenDAL latency, L0/L1 SST, WAL, D9, D16 scheduler)', () => {
+    const t = createEmptyTelemetry()
+    t.openFds = 900
+    t.maxFds = 1000 // 90% -> L4 alert
+    t.jemallocAllocatedBytes = 128 * 1024 * 1024
+    t.jemallocResidentBytes = 256 * 1024 * 1024
+    t.walLogFileCount = 6
+    t.walLogEntryCount = 1200
+    t.sstFilesByLevel = { '0': 5, '1': 19 }
+    t.regionCompactionProgressAvgPct = 78
+    t.regionCompactionProgressMinPct = 40
+    t.compactionTotalP99Ms = 420
+    t.inProgressScans = 3
+    t.readSstCountAvg = 2.5
+    t.opendalScheme = 's3'
+    t.opendalQpsByOp = { read: 10, write: 4 }
+    t.opendalP99MsByOp = { read: 900, write: 120 } // read 900ms >= 800ms -> L4 alert
+    t.opendalExecutingByOp = { read: 2 }
+    t.workloadSchedulerEnabled = true
+    t.workloadSchedulerActivePolls = 5
+    t.workloadSchedulerQueuedByWorkload = { query: 2 }
+
+    const snap = buildInsightSnapshot({
+      telemetry: t,
+      info: makeBaseInfo(),
+      limits: { writeBufferMB: null, queryMemoryMB: null, scanMemoryMB: null, writeCacheGB: null },
+      activeSource: 'metrics',
+      sampleCount: 4,
+      isSamplingRates: false,
+    })
+
+    expect(snap.process.fdPct).toBeCloseTo(90, 1)
+    expect(snap.alerts.some((a) => a.moduleId === 'host_resources')).toBe(true)
+    expect(snap.datanode.d5.logFileCount).toBe(6)
+    expect(snap.datanode.d9.inProgressScans).toBe(3)
+    expect(snap.datanode.d9.readSstCountAvg).toBe(2.5)
+    expect(snap.datanode.d13.readP99Ms).toBe(900)
+    expect(snap.datanode.d13.level).toBe(4)
+    expect(snap.alerts.some((a) => a.moduleId === 'D13')).toBe(true)
+    expect(snap.storage.l0SstFiles).toBe(5)
+    expect(snap.storage.l1SstFiles).toBe(19)
+    expect(snap.details.host_resources.some((r) => r.label.includes('jemalloc'))).toBe(true)
+    expect(snap.details.D8.some((r) => r.label === 'Compaction Duration P99')).toBe(true)
+    expect(snap.details.D16.some((r) => r.label.includes('Scheduler [query]'))).toBe(true)
+  })
 })

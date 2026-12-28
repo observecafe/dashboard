@@ -103,6 +103,9 @@ export interface ProcessResources {
   threadsAlive: number | null
   threadsIdle: number | null
   threadsIdlePct: number | null
+  openFds: number | null
+  maxFds: number | null
+  fdPct: number | null
 }
 
 export interface LocalControlSummary {
@@ -236,6 +239,8 @@ export interface DatanodeData {
     engine: string
     writeBytesRate: number | null
     syncP99Ms: number | null
+    logFileCount: number | null
+    unpersistedBytes: number | null
     failing: boolean
     level: WatermarkLevel
   }
@@ -253,6 +258,8 @@ export interface DatanodeData {
     totalAvgMs: number | null
     pruneRatePct: number | null
     readRowsRate: number | null
+    inProgressScans: number | null
+    readSstCountAvg: number | null
     scanMemBytes: number | null
     scanMemPct: number | null
     scanRejectedRate: number | null
@@ -281,9 +288,12 @@ export interface DatanodeData {
     scheme: string
     readQps: number | null
     readBytesRate: number | null
+    readP99Ms: number | null
     writeQps: number | null
     writeBytesRate: number | null
+    writeP99Ms: number | null
     listQps: number | null
+    inFlightOps: number | null
     errorRate: number | null
     level: WatermarkLevel
   }
@@ -303,6 +313,9 @@ export interface StorageData {
   objectBytes: number | null
   sstBytes: number | null
   sstNum: number | null
+  l0SstFiles: number | null
+  l1SstFiles: number | null
+  compactionProgressAvgPct: number | null
   sstSharePct: number | null
   indexBytes: number | null
   indexSharePct: number | null

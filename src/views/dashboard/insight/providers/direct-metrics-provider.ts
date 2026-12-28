@@ -251,6 +251,14 @@ export class DirectMetricsProvider {
     }
     t.processMemBytes = b.getGaugeSum('process_resident_memory_bytes')
     t.processMemLimitBytes = b.getGaugeSum('greptime_memory_limit_in_bytes')
+    t.cgroupsMemBytes = b.getGaugeSum('greptime_cgroups_memory_usage_bytes')
+    t.openFds = b.getGaugeSum('process_open_fds')
+    t.maxFds = b.getGaugeSum('process_max_fds')
+    t.jemallocAllocatedBytes = b.getGaugeSum('sys_jemalloc_allocated')
+    t.jemallocActiveBytes = b.getGaugeSum('sys_jemalloc_active')
+    t.jemallocResidentBytes = b.getGaugeSum('sys_jemalloc_resident')
+    t.jemallocRetainedBytes = b.getGaugeSum('sys_jemalloc_retained')
+    t.jemallocMetadataBytes = b.getGaugeSum('sys_jemalloc_metadata')
     t.threadsAlive = b.getGaugeSum('greptime_runtime_threads_alive')
     t.threadsIdle = b.getGaugeSum('greptime_runtime_threads_idle')
 
@@ -297,18 +305,35 @@ export class DirectMetricsProvider {
     t.processListGauge = b.getGaugeSum('greptime_process_list_count')
     t.authFailureRate = b.getCounterRate('greptime_servers_auth_failure_count')
 
-    // F3 PRW Batcher
+    // F3 PRW / Table Batcher (compatible with both greptime_prom_store_* and v1.4 greptime_table_batcher_*)
     t.hasPrwMetrics = b.hasAnyMetric([
       'greptime_prom_store_pending_rows',
       'greptime_prom_store_flush_total',
       'greptime_servers_prometheus_remote_write_samples',
+      'greptime_table_batcher_pending_rows',
+      'greptime_table_batcher_flush_total',
     ])
-    t.prwPendingRows = b.getGaugeSum('greptime_prom_store_pending_rows')
-    t.prwPendingBatches = b.getGaugeSum('greptime_prom_store_pending_batches')
-    t.prwPendingWorkers = b.getGaugeSum('greptime_prom_store_pending_workers')
-    t.prwFlushP99Ms = secToMs(b.getHistogramQuantile('greptime_prom_store_flush_elapsed', 0.99))
-    t.prwDroppedRowsRate = b.getCounterRate('greptime_pending_rows_flush_dropped_rows')
-    t.prwFlushFailuresRate = b.getCounterRate('greptime_pending_rows_flush_failures')
+    t.prwPendingRows = b.getGaugeSum(['greptime_prom_store_pending_rows', 'greptime_table_batcher_pending_rows'])
+    t.prwPendingBatches = b.getGaugeSum([
+      'greptime_prom_store_pending_batches',
+      'greptime_table_batcher_pending_batches',
+    ])
+    t.prwPendingWorkers = b.getGaugeSum([
+      'greptime_prom_store_pending_workers',
+      'greptime_table_batcher_pending_workers',
+    ])
+    t.prwFlushP99Ms = secToMs(
+      b.getHistogramQuantile('greptime_prom_store_flush_elapsed', 0.99) ??
+        b.getHistogramQuantile('greptime_table_batcher_flush_elapsed', 0.99)
+    )
+    t.prwDroppedRowsRate = b.getCounterRate([
+      'greptime_pending_rows_flush_dropped_rows',
+      'greptime_table_batcher_flush_dropped_rows',
+    ])
+    t.prwFlushFailuresRate = b.getCounterRate([
+      'greptime_pending_rows_flush_failures',
+      'greptime_table_batcher_flush_failures',
+    ])
 
     // F4 Pipeline & F8 Frontend Caches
     const feHits = b.getCounterRateByLabel('greptime_frontend_cache_hit', 'type')
@@ -342,7 +367,12 @@ export class DirectMetricsProvider {
     ])
     t.deleteRowsRate = b.getCounterRate('greptime_table_operator_delete_rows')
     t.flowMirrorRate = b.getCounterRate('greptime_table_operator_mirror_rows')
-    t.flowMirrorDroppedRate = b.getCounterRate('greptime_operator_dist_mirror_dropped_rows')
+    t.flowMirrorPendingRows = b.getGaugeSum('greptime_table_operator_mirror_pending_rows')
+    t.flowMirrorDroppedRate = b.getCounterRate([
+      'greptime_operator_dist_mirror_dropped_rows',
+      'greptime_table_batcher_flow_notification_dropped_total',
+      'greptime_prom_store_flow_notification_dropped_total',
+    ])
 
     // F6 Query Engine & F7 MergeScan
     t.queryStageAvgMs = mapSecToMs(b.getHistogramAvgByLabel('greptime_query_stage_elapsed', 'stage'))
@@ -400,6 +430,10 @@ export class DirectMetricsProvider {
       t.walEngine = 'Object-Store WAL'
       t.walWriteBytesRate = b.getCounterRate('greptime_logstore_object_store_wal_object_bytes_sum')
       t.walSyncP99Ms = secToMs(b.getHistogramQuantile('greptime_logstore_object_store_wal_append_ack_seconds', 0.99))
+      t.walLogFileCount = b.getGaugeSum('greptime_logstore_object_store_wal_indexed_objects')
+      t.walUnpersistedBytes = b.getGaugeSum('greptime_logstore_object_store_wal_unpersisted_bytes')
+      t.walStalledAppendsRate = b.getCounterRate('greptime_logstore_object_store_wal_stalled_appends_total')
+      t.walRejectedAppendsRate = b.getCounterRate('greptime_logstore_object_store_wal_rejected_appends_total')
       t.walFailing = (b.getGaugeSum('greptime_logstore_object_store_wal_failing') ?? 0) > 0
     } else if (b.hasAnyMetric(['greptime_logstore_kafka_client_bytes_total'])) {
       t.walEngine = 'Kafka WAL'
@@ -412,6 +446,9 @@ export class DirectMetricsProvider {
         b.getHistogramQuantile('raft_engine_sync_log_duration_seconds', 0.99) ??
           b.getHistogramQuantile('greptime_logstore_op_elapsed', 0.99)
       )
+      t.walLogFileCount = b.getGaugeSum('raft_engine_log_file_count')
+      t.walLogEntryCount = b.getGaugeSum('raft_engine_log_entry_count')
+      t.walMemUsageBytes = b.getGaugeSum('raft_engine_memory_usage')
     }
 
     // D6 Memtable / Write Buffer
@@ -422,25 +459,49 @@ export class DirectMetricsProvider {
     // D7 Flush & D8 Compaction
     t.flushInflight = b.getGaugeSum('greptime_mito_inflight_flush_count')
     t.flushBytesRate = b.getCounterRate('greptime_mito_flush_bytes_total')
+    t.flushFilesRate = b.getCounterRate('greptime_mito_flush_file_total')
     t.flushP99Ms = secToMs(b.getHistogramQuantile('greptime_mito_flush_elapsed', 0.99))
     t.flushFailureRate = b.getCounterRate('greptime_mito_flush_failure_total')
+    t.flushRequestsByReason = b.getCounterRateByLabel('greptime_mito_flush_requests_total', 'reason')
 
     t.compactionInflight = b.getGaugeSum('greptime_mito_inflight_compaction_count')
     t.compactionReadyUnits = b.getGaugeSum('greptime_mito_compaction_ready_units')
+    t.compactionAdmittedUnits = b.getGaugeSum('greptime_mito_compaction_admitted_units')
     t.compactionMemInUseBytes = b.getGaugeSum('greptime_mito_compaction_memory_in_use_bytes')
     const rawCompLim = b.getGaugeSum('greptime_mito_compaction_memory_limit_bytes')
     t.compactionMemLimitBytes = rawCompLim !== null && rawCompLim > 0 ? rawCompLim : null
+    t.compactionTotalP99Ms = secToMs(b.getHistogramQuantile('greptime_mito_compaction_total_elapsed', 0.99))
+    t.compactionAdmissionWaitP99Ms = secToMs(
+      b.getHistogramQuantile('greptime_mito_compaction_admission_wait_seconds', 0.99)
+    )
+    t.compactionMemWaitP99Ms = secToMs(b.getHistogramQuantile('greptime_mito_compaction_memory_wait_seconds', 0.99))
+    t.compactionStageAvgMs = mapSecToMs(b.getHistogramAvgByLabel('greptime_mito_compaction_stage_elapsed', 'stage'))
     t.compactionFailureRate = b.getCounterRate('greptime_mito_compaction_failure_total')
     t.compactionMemRejectedRate = b.getCounterRate('greptime_mito_compaction_memory_rejected_total')
     t.compactionInputBytesRate = b.getCounterRate('greptime_mito_compaction_input_bytes')
     t.compactionOutputBytesRate = b.getCounterRate('greptime_mito_compaction_output_bytes')
+    t.sstFilesByLevel = b.getGaugeByLabel('greptime_mito_region_sst_files', 'level')
+    const compProgressValues = Object.values(b.getGaugeByLabel('greptime_mito_region_compaction_progress', 'region_id'))
+    if (compProgressValues.length > 0) {
+      const avg = compProgressValues.reduce((acc, v) => acc + v, 0) / compProgressValues.length
+      const min = Math.min(...compProgressValues)
+      t.regionCompactionProgressAvgPct = Math.max(0, Math.min(100, avg * 100))
+      t.regionCompactionProgressMinPct = Math.max(0, Math.min(100, min * 100))
+    }
 
     // D9 Scan & D10 Index
     t.readStageAvgMs = mapSecToMs(b.getHistogramAvgByLabel('greptime_mito_read_stage_elapsed', 'stage'))
     t.readRowsRate =
       b.getCounterRate('greptime_mito_read_rows_return_sum') ??
       b.getCounterRate('greptime_mito_read_rows_total', { type: /^(?!compaction$).*$/ })
+    t.inProgressScans = b.getGaugeSum('greptime_mito_in_progress_scan')
+    const sstScanSum = b.getCounterRate('greptime_mito_read_sst_count_sum')
+    const sstScanCnt = b.getCounterRate('greptime_mito_read_sst_count_count')
+    t.readSstCountAvg = sstScanSum !== null && sstScanCnt && sstScanCnt > 0 ? sstScanSum / sstScanCnt : null
+    t.readSstCountP99 = b.getHistogramQuantile('greptime_mito_read_sst_count', 0.99)
     t.rowGroupsByType = b.getCounterRateByLabel('greptime_mito_read_row_groups_total', 'type')
+    t.rowsInRowGroupByType = b.getCounterRateByLabel('greptime_mito_read_rows_in_row_group_total', 'type')
+    t.mergeFilterRowsByType = b.getCounterRateByLabel('greptime_mito_merge_filter_rows_total', 'type')
     t.scanMemBytes = b.getGaugeSum('greptime_mito_scan_memory_usage_bytes')
     t.scanRejectedRate = b.getCounterRate('greptime_mito_scan_requests_rejected_total')
     t.scanExhaustedRate = b.getCounterRate('greptime_mito_scan_memory_exhausted_total')
@@ -453,9 +514,11 @@ export class DirectMetricsProvider {
     t.cacheMissByType = b.getCounterRateByLabel('greptime_mito_cache_miss', 'type')
     t.cacheBytesByType = b.getGaugeByLabel('greptime_mito_cache_bytes', 'type')
     t.cacheCapacityByType = b.getGaugeByLabel('greptime_mito_cache_capacity_bytes', 'type')
+    t.cacheEvictionByType = b.getCounterRateByLabel('greptime_mito_cache_eviction', 'type')
+    t.cacheSizeEvictionByType = b.getCounterRateByLabel('greptime_mito_cache_eviction', 'type', { cause: 'size' })
     t.totalCacheBytes = b.getGaugeSum('greptime_mito_cache_bytes')
 
-    // D12 Manifest, D13 OpenDAL, D14 GC
+    // D12 Manifest, D13 OpenDAL, D14 GC, D16 Workload Scheduler
     t.manifestP99Ms = secToMs(b.getHistogramQuantile('greptime_manifest_op_elapsed', 0.99))
     const opSchemes = Object.keys(b.getCounterRateByLabel('opendal_operation_duration_seconds_count', 'scheme'))
     const preferredObjScheme = ['s3', 'oss', 'gcs', 'azblob'].find((sc) =>
@@ -465,10 +528,26 @@ export class DirectMetricsProvider {
     const schemeFilter = preferredObjScheme ? { scheme: new RegExp(`^${preferredObjScheme}$`, 'i') } : undefined
     t.opendalQpsByOp = b.getCounterRateByLabel('opendal_operation_duration_seconds_count', 'operation', schemeFilter)
     t.opendalBytesByOp = b.getCounterRateByLabel('opendal_operation_bytes_sum', 'operation', schemeFilter)
+    t.opendalP99MsByOp = mapSecToMs(
+      b.getHistogramQuantileByLabel('opendal_operation_duration_seconds', 0.99, 'operation', schemeFilter)
+    )
+    t.opendalTtfbP99MsByOp = mapSecToMs(
+      b.getHistogramQuantileByLabel('opendal_operation_ttfb_seconds', 0.99, 'operation', schemeFilter)
+    )
+    t.opendalExecutingByOp = b.getGaugeByLabel('opendal_operation_executing', 'operation', schemeFilter)
     t.opendalErrorRate = b.getCounterRate('opendal_operation_errors_total', { error: /^(?!NotFound$).+$/ })
     t.gcRunsRate = b.getCounterRate('greptime_mito_gc_runs_total')
     t.gcDeletedFilesRate = b.getCounterRate('greptime_mito_gc_files_deleted_total')
     t.gcErrorRate = b.getCounterRate(['greptime_mito_gc_errors_total', 'greptime_mito_sweep_errors_total'])
+    t.gcRefFileCount = b.getGaugeSum('greptime_gc_ref_file_count')
+    t.gcDurationP99Ms = secToMs(b.getHistogramQuantile('greptime_mito_gc_duration_seconds', 0.99))
+
+    t.workloadSchedulerEnabled = (b.getGaugeSum('greptime_workload_scheduler_enabled') ?? 0) > 0
+    t.workloadSchedulerActivePolls = b.getGaugeSum('greptime_workload_scheduler_active_polls')
+    t.workloadSchedulerQueuedByWorkload = b.getGaugeByLabel('greptime_workload_scheduler_queued_tasks', 'workload')
+    t.workloadSchedulerWaitMsRateByWorkload = mapSecToMs(
+      b.getCounterRateByLabel('greptime_workload_scheduler_admission_wait_seconds_total', 'workload')
+    )
 
     // Flownode
     t.flowTaskCount = b.getGaugeSum('greptime_flow_task_count')
@@ -476,6 +555,14 @@ export class DirectMetricsProvider {
     const flowQSum = b.getCounterRate('greptime_flow_batching_engine_query_time_secs_sum')
     const flowQCnt = b.getCounterRate('greptime_flow_batching_engine_query_time_secs_count')
     t.flowBatchQueryP99Ms = flowQSum !== null && flowQCnt && flowQCnt > 0 ? (flowQSum / flowQCnt) * 1000 : null
+    const flowWinSum = b.getCounterRate('greptime_flow_batching_engine_query_window_size_secs_sum')
+    const flowWinCnt = b.getCounterRate('greptime_flow_batching_engine_query_window_size_secs_count')
+    t.flowQueryWindowAvgSecs = flowWinSum !== null && flowWinCnt && flowWinCnt > 0 ? flowWinSum / flowWinCnt : null
+    const flowStallSum = b.getCounterRate('greptime_flow_batching_engine_stalled_window_size_secs_sum')
+    const flowStallCnt = b.getCounterRate('greptime_flow_batching_engine_stalled_window_size_secs_count')
+    t.flowStalledWindowAvgSecs =
+      flowStallSum !== null && flowStallCnt && flowStallCnt > 0 ? flowStallSum / flowStallCnt : null
+    t.flowSlowQueryP99Ms = secToMs(b.getHistogramQuantile('greptime_flow_batching_engine_slow_query_secs', 0.99))
     const flowByDir = b.getCounterRateByLabel('greptime_flow_processed_rows', 'direction')
     if (Object.keys(flowByDir).length > 0) {
       let fIn = 0
