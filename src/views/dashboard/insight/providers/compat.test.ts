@@ -650,6 +650,18 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
     expect(p2.getModuleTrend('ingress_read').map((p) => p.value)).toEqual([5]) // (60-10)/10s
     expect(p2.getModuleTrend('ingress_error').map((p) => p.value)).toEqual([1]) // (12-2)/10s
   })
+
+  it('detects S3 opendalScheme on the very first sample while ignoring local fs write_cache', async () => {
+    const p = new DirectMetricsProvider()
+    vi.spyOn(axios, 'get').mockResolvedValueOnce(
+      [
+        'opendal_operation_duration_seconds_count{operation="write",root="/greptimedb_data/write_cache",scheme="fs"} 40',
+        'opendal_operation_duration_seconds_count{operation="write",root="/data/",scheme="s3"} 12',
+      ].join('\n') as any
+    )
+    expect(await p.sample()).toBe(true)
+    expect(p.extractTelemetry().opendalScheme).toBe('s3')
+  })
 })
 
 describe('GitHub version tag link helper', () => {

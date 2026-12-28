@@ -1,6 +1,6 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAppStore } from '@/store'
-import type { ActiveSourceKind, InsightSnapshot, TrendPoint } from '../types'
+import type { ActiveSourceKind, InsightLimits, InsightSnapshot, TrendPoint } from '../types'
 import { fetchInfoSchemaData, resetInfoSchemaCache, type InfoSchemaData } from '../providers/info-schema-provider'
 import { DirectMetricsProvider, probeRunningConfigLimits } from '../providers/direct-metrics-provider'
 import { buildInsightSnapshot, createEmptyTelemetry, type TelemetryMetrics } from '../providers/snapshot-builder'
@@ -36,20 +36,34 @@ export default function useInsightEngine() {
   const loading = ref(true)
   const refreshing = ref(false)
   const resolvedSource = ref<ActiveSourceKind>('metrics')
+  const detectedLimits = ref<Partial<InsightLimits>>({})
 
   let lastInfo: InfoSchemaData | null = null
   let lastTelemetry: TelemetryMetrics = createEmptyTelemetry()
+  let lastProbedKey = ''
   let pollTimer: ReturnType<typeof setTimeout> | null = null
   let isDisposed = false
   let inFlight = false
   let pendingRefresh = false
+
+  function getEffectiveLimits(): InsightLimits {
+    const manual = settings.limits
+    const auto = detectedLimits.value
+    return {
+      writeBufferMB: manual.writeBufferMB ?? auto.writeBufferMB ?? null,
+      queryMemoryMB: manual.queryMemoryMB ?? auto.queryMemoryMB ?? null,
+      scanMemoryMB: manual.scanMemoryMB ?? auto.scanMemoryMB ?? null,
+      writeCacheGB: manual.writeCacheGB ?? auto.writeCacheGB ?? null,
+      storageQuotaGB: manual.storageQuotaGB ?? null,
+    }
+  }
 
   function rebuildFromCache(enrichTrends = false) {
     if (!lastInfo) return
     const built = buildInsightSnapshot({
       telemetry: lastTelemetry,
       info: lastInfo,
-      limits: settings.limits,
+      limits: getEffectiveLimits(),
       activeSource: resolvedSource.value,
       sampleCount: directProvider.sampleCount,
       isSamplingRates: resolvedSource.value === 'metrics' && !directProvider.hasDelta,
@@ -114,6 +128,15 @@ export default function useInsightEngine() {
         if (ok) {
           resolvedSource.value = 'metrics'
           lastTelemetry = directProvider.extractTelemetry()
+
+          const probeKey = `${hostKey}|${info.hostname || ''}|${info.version || ''}`
+          if (probeKey !== lastProbedKey) {
+            lastProbedKey = probeKey
+            const auto = await probeRunningConfigLimits()
+            if (!isDisposed) {
+              detectedLimits.value = auto ?? {}
+            }
+          }
         } else {
           resolvedSource.value = 'sql_only'
           lastTelemetry = createEmptyTelemetry()
@@ -178,6 +201,8 @@ export default function useInsightEngine() {
     () => appStore.host,
     () => {
       resetInfoSchemaCache()
+      lastProbedKey = ''
+      detectedLimits.value = {}
       directProvider = getProviderForHost(getHostKey(), settings.refreshIntervalMs)
       clearTimer()
       tick()
@@ -200,6 +225,7 @@ export default function useInsightEngine() {
     loading,
     refreshing,
     settings,
+    detectedLimits,
     resolvedSource,
     refreshNow,
     updateLimits,

@@ -21,6 +21,7 @@
         card-id="card-storage-sst"
         class="storage-card storage-card--comp"
         :level="data.quotaLevel"
+        :flashing="flashingCardId === 'card-storage-sst'"
         @select="$emit('select', 'storage')"
       >
         <div>
@@ -93,10 +94,11 @@
         card-id="card-storage-wcache"
         class="storage-card storage-card--cache"
         :level="data.writeCacheLevel"
+        :flashing="flashingCardId === 'card-storage-wcache'"
         @select="$emit('select', 'storage_wcache')"
       >
-        <div class="card-head">
-          <span class="card-title">{{ $t('insight.storage.localWriteCache') }}</span>
+        <div class="card-head storage-cache-head">
+          <span class="card-title storage-cache-title">{{ $t('insight.storage.localWriteCache') }}</span>
           <span class="card-metric tabular" :style="{ color: writeCacheBadgeColor }">
             {{ writeCacheBadgeText }}
           </span>
@@ -145,6 +147,7 @@
 
   const props = defineProps<{
     data: StorageData
+    flashingCardId?: string | null
   }>()
 
   defineEmits<{
@@ -163,6 +166,7 @@
 
   const writeCacheBadgeText = computed(() => {
     if (props.data.writeCachePct !== null) {
+      if (props.data.writeCachePct > 0 && props.data.writeCachePct < 1) return '<1%'
       return `${props.data.writeCachePct.toFixed(0)}%`
     }
     if (props.data.writeCacheBytes && props.data.writeCacheBytes > 0) {
@@ -251,6 +255,18 @@
     }
   }
 
+  .storage-cache-head {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .storage-cache-title {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: unset;
+    line-height: 1.2;
+  }
+
   .cyl-info {
     min-width: 0;
     font-size: 11px;
@@ -259,7 +275,8 @@
   .cyl-title {
     font-weight: 700;
     color: var(--gpt-main-dark, #473460);
-    white-space: nowrap;
+    white-space: normal;
+    line-height: 1.25;
 
     &--muted {
       font-weight: 600;

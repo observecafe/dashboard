@@ -31,7 +31,7 @@
       </div>
 
       <div v-if="isExpanded" class="flownode-grid">
-        <SubModuleCard card-id="card-FL1" @select="$emit('select', 'FL1')">
+        <SubModuleCard card-id="card-FL1" :flashing="flashingCardId === 'card-FL1'" @select="$emit('select', 'FL1')">
           <div class="flow-card-label">{{ $t('insight.card.fl1') }}</div>
           <div class="flow-val tabular">
             {{ formatCompactNumber(data.dirtyWindows) }}
@@ -39,14 +39,24 @@
           </div>
         </SubModuleCard>
 
-        <SubModuleCard card-id="card-FL2" :level="data.level" @select="$emit('select', 'FL2')">
+        <SubModuleCard
+          card-id="card-FL2"
+          :level="data.level"
+          :flashing="flashingCardId === 'card-FL2'"
+          @select="$emit('select', 'FL2')"
+        >
           <div class="flow-card-label">{{ $t('insight.card.fl2') }}</div>
           <div class="flow-val tabular" :style="{ color: WATERMARK_STYLES[data.level].text }">
             {{ formatDurationMs(data.batchQueryP99Ms) }}
           </div>
         </SubModuleCard>
 
-        <SubModuleCard card-id="card-FL3" :level="errLevel" @select="$emit('select', 'FL3')">
+        <SubModuleCard
+          card-id="card-FL3"
+          :level="errLevel"
+          :flashing="flashingCardId === 'card-FL3'"
+          @select="$emit('select', 'FL3')"
+        >
           <div class="card-head flow-card-head">
             <span class="flow-card-label">{{ $t('insight.card.fl3') }}</span>
             <span class="flow-err tabular" :style="{ color: WATERMARK_STYLES[errLevel].text }">
@@ -78,6 +88,7 @@
   const props = defineProps<{
     data: FlownodeData
     mirrorRate: number | null
+    flashingCardId?: string | null
   }>()
 
   defineEmits<{
@@ -87,6 +98,7 @@
   const manualExpanded = ref<boolean | null>(null)
 
   const isExpanded = computed(() => {
+    if (props.flashingCardId && props.flashingCardId.startsWith('card-FL')) return true
     if (manualExpanded.value !== null) return manualExpanded.value
     return (props.data.activeFlows ?? 0) > 0
   })

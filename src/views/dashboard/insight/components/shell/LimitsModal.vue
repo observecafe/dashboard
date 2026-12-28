@@ -9,16 +9,40 @@
     <p class="limits-desc">{{ $t('insight.limits.desc') }}</p>
     <a-form :model="form" layout="vertical" size="small">
       <a-form-item :label="$t('insight.limits.writeBuffer')">
-        <a-input-number v-model="form.writeBufferMB" :min="0" :step="128" allow-clear placeholder="e.g. 1024" />
+        <a-input-number
+          v-model="form.writeBufferMB"
+          :min="0"
+          :step="128"
+          allow-clear
+          :placeholder="detectedLimits?.writeBufferMB ? `Auto: ${detectedLimits.writeBufferMB}` : 'e.g. 1024'"
+        />
       </a-form-item>
       <a-form-item :label="$t('insight.limits.queryMemory')">
-        <a-input-number v-model="form.queryMemoryMB" :min="0" :step="256" allow-clear placeholder="e.g. 2048" />
+        <a-input-number
+          v-model="form.queryMemoryMB"
+          :min="0"
+          :step="256"
+          allow-clear
+          :placeholder="detectedLimits?.queryMemoryMB ? `Auto: ${detectedLimits.queryMemoryMB}` : 'e.g. 2048'"
+        />
       </a-form-item>
       <a-form-item :label="$t('insight.limits.scanMemory')">
-        <a-input-number v-model="form.scanMemoryMB" :min="0" :step="256" allow-clear placeholder="e.g. 2048" />
+        <a-input-number
+          v-model="form.scanMemoryMB"
+          :min="0"
+          :step="256"
+          allow-clear
+          :placeholder="detectedLimits?.scanMemoryMB ? `Auto: ${detectedLimits.scanMemoryMB}` : 'e.g. 2048'"
+        />
       </a-form-item>
       <a-form-item :label="$t('insight.limits.writeCache')">
-        <a-input-number v-model="form.writeCacheGB" :min="0" :step="10" allow-clear placeholder="e.g. 50" />
+        <a-input-number
+          v-model="form.writeCacheGB"
+          :min="0"
+          :step="10"
+          allow-clear
+          :placeholder="detectedLimits?.writeCacheGB ? `Auto: ${detectedLimits.writeCacheGB}` : 'e.g. 50'"
+        />
       </a-form-item>
       <a-form-item :label="$t('insight.limits.storageQuota')" :extra="$t('insight.limits.storageQuotaHint')">
         <a-input-number v-model="form.storageQuotaGB" :min="0" :step="50" allow-clear placeholder="e.g. 500" />
@@ -43,6 +67,7 @@
   const props = defineProps<{
     visible: boolean
     limits: InsightLimits
+    detectedLimits?: Partial<InsightLimits>
   }>()
 
   const emit = defineEmits<{

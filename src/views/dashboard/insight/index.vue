@@ -356,6 +356,7 @@
             <FlownodeBar
               :data="snapshot.flownode"
               :mirror-rate="snapshot.frontend.f5.flowMirrorRate"
+              :flashing-card-id="flashingCardId"
               @select="openModuleDrawer"
             />
           </div>
@@ -374,7 +375,7 @@
             <FlowPipe :pipe="snapshot.pipes.p6StorageToDnRead" :sub-label="$t('insight.pipe.sstRead')" />
           </div>
 
-          <StoragePanel :data="snapshot.storage" @select="openModuleDrawer" />
+          <StoragePanel :data="snapshot.storage" :flashing-card-id="flashingCardId" @select="openModuleDrawer" />
         </div>
       </div>
     </main>
@@ -394,6 +395,7 @@
     <LimitsModal
       :visible="limitsModalVisible"
       :limits="settings.limits"
+      :detected-limits="detectedLimits"
       @close="limitsModalVisible = false"
       @save="updateLimits"
     />
@@ -436,7 +438,8 @@
   const appStore = useAppStore()
   const { formatDateTime } = useDateTimeFormat()
 
-  const { snapshot, loading, refreshing, settings, refreshNow, updateLimits, loadModuleTrend } = useInsightEngine()
+  const { snapshot, loading, refreshing, settings, detectedLimits, refreshNow, updateLimits, loadModuleTrend } =
+    useInsightEngine()
 
   const pageRef = ref<HTMLElement | null>(null)
   const viewportRef = ref<HTMLElement | null>(null)
@@ -1142,7 +1145,7 @@
     max-height: 800px;
     display: grid;
     align-items: stretch;
-    grid-template-columns: 164px 32px minmax(334px, 1fr) 34px minmax(436px, 1.32fr) 32px 176px;
+    grid-template-columns: 164px 32px minmax(334px, 1fr) 34px minmax(436px, 1.32fr) 32px 192px;
 
     @media (min-width: 1800px) {
       grid-template-columns:

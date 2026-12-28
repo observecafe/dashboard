@@ -732,7 +732,9 @@ export class DirectMetricsProvider {
 
     // D12 Manifest, D13 OpenDAL, D14 GC, D16 Workload Scheduler
     t.manifestP99Ms = secToMs(b.getHistogramQuantile('greptime_manifest_op_elapsed', 0.99))
-    const opSchemes = Object.keys(b.getCounterRateByLabel('opendal_operation_duration_seconds_count', 'scheme'))
+    const rawSchemes = Object.keys(b.getGaugeByLabel('opendal_operation_duration_seconds_count', 'scheme'))
+    const opSchemes =
+      rawSchemes.length > 0 ? rawSchemes : Object.keys(b.getGaugeByLabel('opendal_operation_executing', 'scheme'))
     const preferredObjScheme = ['s3', 'oss', 'gcs', 'azblob'].find((sc) =>
       opSchemes.some((s) => s.toLowerCase() === sc)
     )
