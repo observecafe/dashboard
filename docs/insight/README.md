@@ -18,6 +18,113 @@ English | [简体中文](./README.zh-CN.md)
 
 ---
 
+## Architecture & Data Collection
+
+### Overall Frontend Architecture
+
+Insight is built entirely inside GreptimeDB Dashboard using a four-layer unidirectional pipeline that normalizes heterogeneous data sources into a single canonical `TelemetryMetrics` model before computing watermarks and rendering either the Standalone or Cluster layout:
+
+```mermaid
+flowchart LR
+  subgraph API["1. API Layer (src/api/insight.ts)"]
+    SQL["POST /v1/sql (editorAPI)"]
+    PROM["GET /v1/prometheus/api/v1/query & query_range"]
+    METRICS["GET /metrics (Prometheus text)"]
+    CFG["GET /config (Running TOML)"]
+  end
+
+  subgraph PROVIDERS["2. Data Providers (insight/providers/)"]
+    INFO["info-schema-provider.ts (Schema-driven discovery)"]
+    DIRECT["direct-metrics-provider.ts + MetricsRingBuffer"]
+    PROMP["promql-provider.ts (Batched + self-healing split)"]
+  end
+
+  subgraph ENGINE["3. Snapshot & Watermark Engine"]
+    BAG["Canonical TelemetryMetrics (telemetry.ts)"]
+    SNAP["snapshot-builder.ts + cluster-snapshot-builder.ts"]
+    WM["L0-L5 Watermarks & Anti-Averaging (watermarks.ts)"]
+  end
+
+  subgraph UI["4. Orchestrator & Adaptive UI"]
+    HOOK["use-insight-engine.ts & use-insight-settings.ts"]
+    VIEW["index.vue (Standalone .process-shell / Cluster .cluster-shell)"]
+    DRAWER["L3 DetailDrawer & NodeMatrixDrawer"]
+  end
+
+  SQL --> INFO
+  METRICS --> DIRECT
+  CFG --> DIRECT
+  PROM --> PROMP
+
+  DIRECT --> BAG
+  PROMP --> BAG
+  INFO --> SNAP
+  BAG --> SNAP
+  WM --> SNAP
+
+  SNAP --> HOOK
+  HOOK --> VIEW
+  HOOK --> DRAWER
+```
+
+**Module Responsibilities**:
+
+- **`src/api/insight.ts`**: Centralizes all HTTP calls (`/v1/sql`, `/v1/prometheus/api/v1/{query,query_range}`, `/metrics`, `/config`) with `suppressErrorToast: true` and bounded timeouts so background telemetry polling never disrupts other Dashboard pages.
+- **`info-schema-provider.ts`**: Queries `information_schema.columns` once per host to discover available system tables and columns across GreptimeDB versions, then concurrently fetches `cluster_info`, `region_statistics`, `schemata`, `tables`, `procedure_info`, `flows`, `compaction_tasks` (`v1.4+`), and `process_list` (auto-disabled with 1h TTL via `@/utils/storage` when unsupported on distributed topologies).
+- **`direct-metrics-provider.ts` + `prom-text-parser.ts`**: Parses Prometheus text exposition (`0.0.4`) into a 60-frame in-memory `MetricsRingBuffer` to compute reset-safe counter rates, histogram averages (`Δsum / Δcount`), linearly interpolated P99 quantiles, and live in-session sparklines directly in the browser. Also implements section-aware TOML parsing for `GET /config` (`parseRunningConfigLimits`).
+- **`promql-provider.ts`**: Auto-discovers where GreptimeDB self-monitoring metrics are stored, runs concurrency-bounded PromQL waves with independent `histogram_quantile` / ratio queries, self-healing `or`-batch splitting, per-role node scoping (`pod` / `instance`), and adaptive trend range queries (`1h @ 60s` with `10m @ 10s` fallback for newly started clusters).
+- **`telemetry.ts` + `snapshot-builder.ts` + `cluster-snapshot-builder.ts`**: Merges `InfoSchemaData`, `TelemetryMetrics`, and persisted `InsightLimits` into an immutable `InsightSnapshot` containing L0–L5 health levels, animated flow pipe metrics, per-node heat scores, worst-node hotspot rollups, offline node detection, alerts, and L3 drawer detail rows.
+- **`use-insight-engine.ts`**: Coordinates polling lifecycle (`5s` / `10s` / `30s` / paused), `Auto` source resolution, progressive first paint, fast 2s second sample on `/metrics`, tab-visibility pause/resume (`document.hidden`), independent role pinning, and cache resets on host switches.
+
+### Data Source Resolution & Mode Comparison
+
+```mermaid
+flowchart TD
+  START["Poll Tick Starts"] --> INFO["Fetch information_schema (cluster_info + region_statistics)"]
+  INFO --> MODE{"deployMode from cluster_info"}
+
+  MODE -- "Standalone (1 STANDALONE node)" --> S1["Try GET /metrics -> MetricsRingBuffer"]
+  S1 -- "OK" --> S_DIR["Active: /metrics (Direct) + optional /config probe"]
+  S1 -- "404 / Unreachable" --> S2["Probe PromQL Metrics DB"]
+  S2 -- "Found DB" --> S_PROM["Active: PromQL · db"]
+  S2 -- "None" --> SQL_ONLY["Active: SQL Only (degraded)"]
+
+  MODE -- "Cluster (>1 nodes or distributed roles)" --> C0["Progressive First Paint (Topology & Storage)"]
+  C0 --> C1["Probe PromQL Metrics DB (greptime_metrics, etc.)"]
+  C1 -- "Found DB" --> C_PROM["Active: PromQL · db (Full Cluster + Per-Node Pinning)"]
+  C1 -- "None" --> C2["Fallback: Try connected Frontend GET /metrics"]
+  C2 -- "OK" --> C_DIR["Active: /metrics (Connected FE + Cluster PromQL Hint)"]
+  C2 -- "404 / Unreachable" --> SQL_ONLY
+```
+
+| Dimension | Standalone Mode | Multi-Node Cluster Mode |
+| --- | --- | --- |
+| **Topology Detection** | `cluster_info` has 1 `STANDALONE` row | `cluster_info` has `> 1` rows or distributed roles (`METASRV` / `FRONTEND` / `DATANODE` / `FLOWNODE`) |
+| **Primary Telemetry Path** | `GET /metrics` directly from the running node (zero external Prometheus required) | PromQL against self-monitoring DB (e.g. `greptime_metrics` populated by Prometheus `remote_write`) |
+| **Rate & P99 Computation** | Browser-side `MetricsRingBuffer` (60-frame sliding window, fast 2s 2nd sample for instant rates) | Server-side PromQL `rate(...[1m])` and `histogram_quantile(0.99, ...)` over scraped series |
+| **Metadata & Storage** | `information_schema` (`cluster_info`, `region_statistics`, `schemata`, `tables`, `procedure_info`, `flows`, `process_list`) | Same schema-driven `information_schema` queries + JSON `node_status` parsing (`is_leader`, `leader_regions`, `workloads`) & `active_time` offline check |
+| **Capacity Reference Limits** | Built-in `GET /config` auto-probe (`[storage]` / `[region_engine.mito]` / `[query]`) + manual **Limits** modal | Manual **Limits** modal (per-node limit auto-scaled by Datanode count in `All` view) + native `*_limit_bytes` / `cache_capacity_bytes` gauges |
+| **Scope & Drill-Down** | Single-process view; L3 `DetailDrawer` trend reads ring buffer (up to 10m) | Cluster `All` view with anti-averaging worst-node hotspot + independent `Metasrv` / `Frontend` / `Datanode` pod pinning; L3 `DetailDrawer` runs `query_range` (`1h @ 60s` → `10m @ 10s`) |
+
+#### Standalone Collection Flow (Step-by-Step)
+
+1. **Metadata Snapshot**: `fetchInfoSchemaData()` discovers supported `information_schema` columns once per host and fetches process identity, CPU/Memory, database/table/region counts, SST/Index/Manifest/Memtable sizes, flows, and active queries.
+2. **Direct `/metrics` Ring Buffer**: `DirectMetricsProvider.sample()` fetches raw Prometheus text from `GET /metrics` and pushes the parsed frame into `MetricsRingBuffer`. After the initial frame, `use-insight-engine.ts` triggers a fast follow-up sample 2 seconds later so delta rates (`rows/s`, `QPS`, `B/s`) and P99 latencies populate immediately, then switches to the configured polling interval (default `10s`).
+3. **Optional `/config` Limit Auto-Probe**: Clicking **Limits → Detect from `/config`** calls `GET /config` and parses `[storage]`, `[region_engine.mito]`, and `[query]` sections to populate `writeBufferMB`, `queryMemoryMB`, `scanMemoryMB`, and (only when write/read cache is enabled) `writeCacheGB`.
+4. **Focused UI Rendering**: Cluster-only modules (`MetasrvBar`, `NodeHeatStrip`, `F9`/`F10`, `D15 LEASE`, `RemoteCompactorBar`) stay hidden, rendering `.process-shell` with Local Control Plane and 5 background tasks.
+
+#### Cluster Collection Flow (Step-by-Step)
+
+1. **External Scrape Prerequisite (Standard Self-Monitoring)**: A Prometheus / VictoriaMetrics / OTel collector scrapes `/metrics` from every `Metasrv`, `Frontend`, `Datanode`, `Flownode`, and optional `Compactor` node (preserving `pod` / `instance` labels) and remote-writes the series into a GreptimeDB metrics database (commonly `greptime_metrics`).
+2. **Progressive First Paint**: `fetchInfoSchemaData()` queries `information_schema.cluster_info` and `region_statistics` first, immediately painting the cluster topology, Metasrv leader, node counts, and storage composition while PromQL waves run in parallel.
+3. **Metrics DB Auto-Discovery**: In `Auto` mode, `probeMetricsDatabase()` checks candidate databases (`greptime_metrics`, `greptime_private`, `metrics`, `public`, or any `*metric*` DB) sequentially using lightweight `count(...)` queries.
+4. **Scoped & Unfiltered PromQL Waves**: `fetchPromQLTelemetry()` runs concurrency-bounded waves (`concurrency = 8`):
+   - **Scoped role telemetry**: Flat scalar batches (`scalar_ingress`, `frontend_gauges`, `datanode_scalars`, `metasrv`, `cluster_extras`), independent P99/ratio queries, stage waterfalls, workers, caches, and OpenDAL metrics — automatically scoped by `pod="..."` / `instance="..."` when a role is pinned.
+   - **Unfiltered per-node telemetry**: Cluster-wide `by (instance, pod)` queries (`runtime_threads_alive`, `write_buffer_bytes`, `write_stalling_count`, `request_memory`, `servers_error`, `request_wait_time`) feed `NodeHeatStrip`, `NodeMatrixDrawer`, and anti-averaging hotspot detection.
+5. **Anti-Averaging & Offline Detection**: `buildClusterNodes()` aligns `cluster_info` rows with Prometheus `pod`/`instance` keys, checks heartbeat freshness via `active_time` (`> 20s` for Datanode/Flownode, `> 55s` for Frontend → L5 `Offline`), and escalates each role container's health to the worst node so single-node stalls or outages are never hidden by cluster averages.
+
+---
+
 ## Visual Review Gallery
 
 ### 1. Multi-Node Cluster Overview on MinIO S3 (1080p)

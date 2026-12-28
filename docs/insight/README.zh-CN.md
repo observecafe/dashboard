@@ -18,6 +18,113 @@
 
 ---
 
+## 整体架构与数据采集流程
+
+### 前端整体分层架构
+
+Insight 完全运行在 GreptimeDB Dashboard 前端，采用清晰的四层单向数据流架构：无论底层是单机 `/metrics` 直采还是集群 PromQL 查询，都会先归一化为统一的 `TelemetryMetrics` 中间模型，再结合 `information_schema` 与参考上限计算水位并渲染自适应的单机 / 集群视图：
+
+```mermaid
+flowchart LR
+  subgraph API["1. 接口层 (src/api/insight.ts)"]
+    SQL["POST /v1/sql (editorAPI)"]
+    PROM["GET /v1/prometheus/api/v1/query & query_range"]
+    METRICS["GET /metrics (Prometheus 文本)"]
+    CFG["GET /config (运行时 TOML)"]
+  end
+
+  subgraph PROVIDERS["2. 数据提供层 (insight/providers/)"]
+    INFO["info-schema-provider.ts (Schema 驱动表发现)"]
+    DIRECT["direct-metrics-provider.ts + MetricsRingBuffer"]
+    PROMP["promql-provider.ts (分批查询 + 自愈拆分)"]
+  end
+
+  subgraph ENGINE["3. 快照与水位计算引擎"]
+    BAG["统一 TelemetryMetrics (telemetry.ts)"]
+    SNAP["snapshot-builder.ts + cluster-snapshot-builder.ts"]
+    WM["L0-L5 水位与防平均盲区 (watermarks.ts)"]
+  end
+
+  subgraph UI["4. 轮询编排与自适应视图"]
+    HOOK["use-insight-engine.ts & use-insight-settings.ts"]
+    VIEW["index.vue (单机 .process-shell / 集群 .cluster-shell)"]
+    DRAWER["L3 DetailDrawer 与 NodeMatrixDrawer"]
+  end
+
+  SQL --> INFO
+  METRICS --> DIRECT
+  CFG --> DIRECT
+  PROM --> PROMP
+
+  DIRECT --> BAG
+  PROMP --> BAG
+  INFO --> SNAP
+  BAG --> SNAP
+  WM --> SNAP
+
+  SNAP --> HOOK
+  HOOK --> VIEW
+  HOOK --> DRAWER
+```
+
+**各层职责说明**：
+
+- **接口层（`src/api/insight.ts`）**：统一收口所有 HTTP 请求（`/v1/sql`、`/v1/prometheus/api/v1/{query,query_range}`、`/metrics`、`/config`），默认开启 `suppressErrorToast: true` 与超时控制，确保后台遥测轮询不会干扰 Dashboard 其他页面。
+- **元数据采集（`info-schema-provider.ts`）**：每个 Host 仅查询一次 `information_schema.columns` 探测可用系统表与字段，再并发读取 `cluster_info`、`region_statistics`、`schemata`、`tables`、`procedure_info`、`flows`、`compaction_tasks`（`v1.4+`）及 `process_list`（分布式不支持时通过 `@/utils/storage` 自动静默禁用 1 小时），并据此识别 `deployMode`（`standalone` / `cluster`）。
+- **单机直采引擎（`direct-metrics-provider.ts` + `prom-text-parser.ts`）**：在浏览器端解析 Prometheus `0.0.4` 文本格式并写入 60 帧环形缓冲 `MetricsRingBuffer`，实时计算防 Counter 重置速率、直方图均值（`Δsum / Δcount`）、线性插值 P99 延迟以及会话内趋势折线；同时提供按 TOML Section 感知的 `GET /config` 上限解析器（`parseRunningConfigLimits`）。
+- **集群 PromQL 引擎（`promql-provider.ts`）**：自动发现存放 GreptimeDB 自监控指标的数据库，以受控并发执行扁平标量批查询（含失败自愈拆分）、独立 P99 / 比值查询、按角色注入 `pod` / `instance` 选择器的单节点钻取查询，以及支持新集群回退的 `query_range` 趋势查询（`1h @ 60s` → `10m @ 10s`）。
+- **快照与水位引擎（`telemetry.ts` + `snapshot-builder.ts` + `cluster-snapshot-builder.ts`）**：汇总 `InfoSchemaData`、`TelemetryMetrics` 和本地持久化的 `InsightLimits`，产出不可变 `InsightSnapshot`，包含 L0–L5 健康水位、管道流速、各节点热力评分、最差节点热点摘要、离线节点判定、告警列表及 L3 抽屉明细。
+- **轮询编排层（`use-insight-engine.ts`）**：负责刷新调度（`5s` / `10s` / `30s` / 暂停）、`Auto` 数据源自动决策、基于 `information_schema` 的首屏渐进渲染、`/metrics` 首次 2 秒快速二次采样、页面隐藏自动暂停/恢复（`document.hidden`）、三角色独立节点锁定以及切换 Host 时的缓存清理。
+
+### 数据源自动决策与单机 / 集群采集对比
+
+```mermaid
+flowchart TD
+  START["轮询周期触发"] --> INFO["查询 information_schema (cluster_info + region_statistics)"]
+  INFO --> MODE{"依据 cluster_info 判定部署模式"}
+
+  MODE -- "单机模式 (1 个 STANDALONE 节点)" --> S1["尝试直连 GET /metrics -> MetricsRingBuffer"]
+  S1 -- "成功" --> S_DIR["生效: /metrics 直连 + 可选 /config 探测"]
+  S1 -- "404 / 不可达" --> S2["探测 PromQL 指标库"]
+  S2 -- "发现指标库" --> S_PROM["生效: PromQL · db"]
+  S2 -- "未发现" --> SQL_ONLY["生效: 仅 SQL 降级视图"]
+
+  MODE -- "集群模式 (>1 节点或分布式角色)" --> C0["首屏渐进渲染 (拓扑与存储分布)"]
+  C0 --> C1["探测 PromQL 指标库 (greptime_metrics 等)"]
+  C1 -- "发现指标库" --> C_PROM["生效: PromQL · db (全集群 + 独立单节点锁定)"]
+  C1 -- "未发现" --> C2["回退: 尝试当前连接 Frontend 的 GET /metrics"]
+  C2 -- "成功" --> C_DIR["生效: /metrics 直连 (展示提示引导选择 PromQL 库)"]
+  C2 -- "404 / 不可达" --> SQL_ONLY
+```
+
+| 维度 | 单机模式（Standalone） | 多节点集群模式（Cluster） |
+| --- | --- | --- |
+| **拓扑判定依据** | `cluster_info` 仅 1 条 `STANDALONE` 记录 | `cluster_info` 返回 `> 1` 条记录或包含 `METASRV` / `FRONTEND` / `DATANODE` / `FLOWNODE` 角色 |
+| **首选遥测链路** | 直接拉取当前节点 `GET /metrics`（无需额外部署 Prometheus） | 查询集群自监控指标库（如 Prometheus `remote_write` 写入的 `greptime_metrics`） |
+| **速率与 P99 计算** | 浏览器 `MetricsRingBuffer` 60 帧滑动窗口增量计算（首帧后 2 秒快速采第二帧） | 服务端执行 PromQL `rate(...[1m])` 与 `histogram_quantile(0.99, ...)` |
+| **元数据与存储统计** | `information_schema`（`cluster_info`、`region_statistics`、`schemata`、`tables`、`procedure_info`、`flows`、`process_list`） | 同上 + 解析 `node_status` JSON（`is_leader`、`leader_regions`、`workloads`）及 `active_time` 心跳失联检测 |
+| **容量参考上限来源** | 内置 `GET /config` 按 Section 自动探测（`[storage]` / `[region_engine.mito]` / `[query]`）+ 手动 **上限设置** | 手动 **上限设置**（`All` 视图按 Datanode 数量自动放大集群分母）+ 原生 `*_limit_bytes` / `cache_capacity_bytes` 指标 |
+| **视角与下钻能力** | 单进程视图；L3 `DetailDrawer` 趋势来自内存环形缓冲（最长 10 分钟） | 集群全局视图（带防平均盲区热点横幅）+ `Metasrv` / `Frontend` / `Datanode` 独立节点锁定；L3 `DetailDrawer` 走 `query_range`（`1h @ 60s` → `10m @ 10s`） |
+
+#### 单机版数据采集流程
+
+1. **元数据快照采集**：`fetchInfoSchemaData()` 在首次连接时按 Host 探测 `information_schema.columns`，随后并发拉取进程基础信息、CPU/内存、库/表/Region 数量、SST/Index/Manifest/Memtable 体积、Flow 数量以及活跃查询列表。
+2. **`/metrics` 环形缓冲增量计算**：`DirectMetricsProvider.sample()` 每次仅发起 1 次 `GET /metrics` 请求，解析原始 Prometheus 文本并压入 `MetricsRingBuffer`。首次采到第 1 帧后，`use-insight-engine.ts` 会在 **2 秒后快速采样第 2 帧**，让写入/查询速率与 P99 延迟立即出数，之后恢复为默认 10 秒周期。
+3. **按需 `/config` 上限探测**：点击 **上限设置 → 从 `/config` 探测填充** 时请求 `GET /config`，分别解析 `[storage]`、`[region_engine.mito]` 与 `[query]` 配置段，精准回填 `writeBufferMB`、`queryMemoryMB`、`scanMemoryMB` 以及（仅启用本地写/读缓存时）`writeCacheGB`。
+4. **单机视图渲染**：自动隐藏 `MetasrvBar`、`NodeHeatStrip`、`F9`/`F10`、`D15 LEASE`、`RemoteCompactorBar` 等集群专属元素，以 `.process-shell` 展示本地控制面、内嵌引擎与 5 项后台任务。
+
+#### 集群版数据采集流程
+
+1. **前置采集链路（标准自监控）**：由 Prometheus / VictoriaMetrics / OTel Collector 定期抓取集群中所有 `Metasrv`、`Frontend`、`Datanode`、`Flownode`（及可选 `Compactor`）节点的 `/metrics`（保留 `pod` / `instance` 标签），并通过 `remote_write` 写入 GreptimeDB 的监控库（通常为 `greptime_metrics`）。
+2. **首屏渐进渲染**：`fetchInfoSchemaData()` 优先返回 `information_schema.cluster_info` 与 `region_statistics`，前端立即渲染集群节点列表、Metasrv Leader、库表与存储文件分布，不阻塞等待全量 PromQL 返回。
+3. **监控库自动探测**：在 `Auto` 模式下，`probeMetricsDatabase()` 按优先级（`greptime_metrics`、`greptime_private`、`metrics`、`public` 以及名称包含 `metric` 的库）顺序执行轻量 `count(...)` 探测，自动绑定有效监控库。
+4. **受控并发 PromQL 分波拉取**：`fetchPromQLTelemetry()` 以最大并发 `8` 发起两类查询：
+   - **角色级 / 锁定级遥测**：扁平标量批查询（`scalar_ingress`、`frontend_gauges`、`datanode_scalars`、`metasrv`、`cluster_extras`）、独立 P99/比值查询、阶段瀑布、Worker、缓存与 OpenDAL 指标；当用户锁定某个角色的单节点时，仅向该角色对应的选择器（`fe()` / `dn()` / `ms()`）注入 `pod="..."` 或 `instance="..."`。
+   - **无过滤按节点遥测**：执行全集群 `by (instance, pod)` 维度查询（`runtime_threads_alive`、`write_buffer_bytes`、`write_stalling_count`、`request_memory`、`servers_error`、`request_wait_time`），驱动 `NodeHeatStrip`、`NodeMatrixDrawer` 与防平均盲区热点计算。
+5. **防平均盲区与离线判定**：`buildClusterNodes()` 将 `cluster_info` 节点记录与 Prometheus `pod` / `instance` 自动对齐，结合 `active_time` 检测心跳超期节点（Datanode / Flownode `> 20s`、Frontend `> 55s` 标记为 L5 `Offline`），并将各角色容器的健康度按最差节点抬升，防止单点 Stall 或宕机被集群平均值掩盖。
+
+---
+
 ## 实机运行截图展示
 
 ### 1. MinIO S3 多节点集群全景（1080p）
