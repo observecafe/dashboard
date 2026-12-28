@@ -6,6 +6,7 @@ import { buildGreptimeReleaseUrl } from '../spec/github-links'
 import { buildInsightSnapshot, createEmptyTelemetry } from './snapshot-builder'
 import {
   BASELINE_MAX_AGE_MS,
+  buildConfigProbeKey,
   computeAdaptiveTrendCap,
   DirectMetricsProvider,
   parseRunningConfigLimits,
@@ -777,5 +778,27 @@ describe('SQL error classification', () => {
     expect(isUnsupportedSqlError({ error: 'Internal error: 1003' })).toBe(false)
     expect(isUnsupportedSqlError({ error: 'Request failed with status code 502' })).toBe(false)
     expect(isUnsupportedSqlError({ error: 'timeout of 5000ms exceeded' })).toBe(false)
+  })
+})
+
+describe('buildConfigProbeKey (hot-restart & storage backend switch)', () => {
+  it('changes when process start time or opendalScheme changes even on the same host and version', () => {
+    const k1 = buildConfigProbeKey(
+      'http://localhost:4000',
+      { hostname: 'mac-mini', version: '1.4.0-beta.3', startTimeMs: 1_760_000_000_000 },
+      { processStartTimeSecs: 1_760_000_000, opendalScheme: 'fs' }
+    )
+    const kSame = buildConfigProbeKey(
+      'http://localhost:4000',
+      { hostname: 'mac-mini', version: '1.4.0-beta.3', startTimeMs: 1_760_000_000_000 },
+      { processStartTimeSecs: 1_760_000_000, opendalScheme: 'fs' }
+    )
+    const kRestarted = buildConfigProbeKey(
+      'http://localhost:4000',
+      { hostname: 'mac-mini', version: '1.4.0-beta.3', startTimeMs: 1_760_000_060_000 },
+      { processStartTimeSecs: 1_760_000_060, opendalScheme: 's3' }
+    )
+    expect(k1).toBe(kSame)
+    expect(kRestarted).not.toBe(k1)
   })
 })

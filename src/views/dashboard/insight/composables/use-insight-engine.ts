@@ -2,7 +2,11 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAppStore } from '@/store'
 import type { ActiveSourceKind, InsightLimits, InsightSnapshot, TrendPoint } from '../types'
 import { fetchInfoSchemaData, resetInfoSchemaCache, type InfoSchemaData } from '../providers/info-schema-provider'
-import { DirectMetricsProvider, probeRunningConfigLimits } from '../providers/direct-metrics-provider'
+import {
+  buildConfigProbeKey,
+  DirectMetricsProvider,
+  probeRunningConfigLimits,
+} from '../providers/direct-metrics-provider'
 import { buildInsightSnapshot, createEmptyTelemetry, type TelemetryMetrics } from '../providers/snapshot-builder'
 import useInsightSettings from './use-insight-settings'
 
@@ -41,6 +45,7 @@ export default function useInsightEngine() {
   let lastInfo: InfoSchemaData | null = null
   let lastTelemetry: TelemetryMetrics = createEmptyTelemetry()
   let lastProbedKey = ''
+  let lastSeenVersion = ''
   let pollTimer: ReturnType<typeof setTimeout> | null = null
   let isDisposed = false
   let inFlight = false
@@ -117,7 +122,14 @@ export default function useInsightEngine() {
       const hostKey = getHostKey()
       directProvider = getProviderForHost(hostKey, settings.refreshIntervalMs)
 
-      const info = await fetchInfoSchemaData(hostKey)
+      let info = await fetchInfoSchemaData(hostKey)
+      if (lastSeenVersion && info.version && info.version !== lastSeenVersion) {
+        resetInfoSchemaCache()
+        info = await fetchInfoSchemaData(hostKey)
+      }
+      if (info.version) {
+        lastSeenVersion = info.version
+      }
       lastInfo = info
 
       if (info.deployMode === 'cluster') {
@@ -129,7 +141,7 @@ export default function useInsightEngine() {
           resolvedSource.value = 'metrics'
           lastTelemetry = directProvider.extractTelemetry()
 
-          const probeKey = `${hostKey}|${info.hostname || ''}|${info.version || ''}`
+          const probeKey = buildConfigProbeKey(hostKey, info, lastTelemetry)
           if (probeKey !== lastProbedKey) {
             lastProbedKey = probeKey
             const auto = await probeRunningConfigLimits()
@@ -202,6 +214,7 @@ export default function useInsightEngine() {
     () => {
       resetInfoSchemaCache()
       lastProbedKey = ''
+      lastSeenVersion = ''
       detectedLimits.value = {}
       directProvider = getProviderForHost(getHostKey(), settings.refreshIntervalMs)
       clearTimer()

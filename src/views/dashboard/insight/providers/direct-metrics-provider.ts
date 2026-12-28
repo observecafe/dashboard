@@ -909,6 +909,16 @@ export function parseRunningConfigLimits(toml: string): Partial<InsightLimits> |
   return Object.keys(out).length > 0 ? out : null
 }
 
+export function buildConfigProbeKey(
+  hostKey: string,
+  info: { hostname: string; version: string; startTimeMs: number | null },
+  telemetry: Pick<TelemetryMetrics, 'processStartTimeSecs' | 'opendalScheme'>
+): string {
+  const startKey =
+    info.startTimeMs ?? (telemetry.processStartTimeSecs !== null ? Math.round(telemetry.processStartTimeSecs) : '')
+  return `${hostKey}|${info.hostname || ''}|${info.version || ''}|${startKey}|${telemetry.opendalScheme || ''}`
+}
+
 /**
  * Best-effort optional probe of `GET /config` (running TOML) to pre-fill manual
  * reference limits without touching GreptimeDB backend code.
