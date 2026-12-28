@@ -24,6 +24,12 @@ import {
   getLevelHigherWorse,
   maxLevel,
 } from '../spec/watermarks'
+import {
+  buildGreptimeCommitUrl,
+  buildGreptimeReleaseUrl,
+  formatShortCommit,
+  normalizeVersionTag,
+} from '../spec/github-links'
 import type { InfoSchemaData } from './info-schema-provider'
 import { createEmptyTelemetry, type TelemetryMetrics } from './telemetry'
 
@@ -256,9 +262,24 @@ export function buildInsightSnapshot(params: {
 
   const thrLvl = getLevelHigherBetter(threadsIdlePct, { low: 60, normal: 35, warn: 20, high: 10 })
 
+  const versionTag = normalizeVersionTag(info.version)
+  const shortCommit = formatShortCommit(info.gitCommit)
   const hostRows: DetailMetricRow[] = [
     { label: 'Host / Addr', value: info.hostname || info.addr || 'localhost' },
-    { label: 'Version', value: info.version || '—' },
+    {
+      label: 'Version',
+      value: versionTag || '—',
+      href: buildGreptimeReleaseUrl(info.version) ?? undefined,
+    },
+    ...(shortCommit
+      ? [
+          {
+            label: 'Git Commit',
+            value: shortCommit,
+            href: buildGreptimeCommitUrl(info.gitCommit) ?? undefined,
+          },
+        ]
+      : []),
     { label: 'Uptime', value: info.uptime || '—' },
     { label: 'CPU', value: formatPercent(cpuPct), level: getLevelHigherWorse(cpuPct) },
     {

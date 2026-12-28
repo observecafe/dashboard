@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import axios from 'axios'
 import { isUnsupportedSqlError } from '@/api/insight'
+import { MODULE_SPECS } from '../spec/modules'
+import { buildGreptimeCommitUrl, buildGreptimeReleaseUrl, formatShortCommit } from '../spec/github-links'
+import { buildInsightSnapshot, createEmptyTelemetry } from './snapshot-builder'
 import {
   BASELINE_MAX_AGE_MS,
   computeAdaptiveTrendCap,
@@ -475,6 +478,149 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
     expect(t.flushP99Ms).toBeGreaterThan(40)
     // F6 trend uses execute_plan (20ms) and ignores nested merge_scan_poll & build_physicalplan
     expect(provider.getModuleTrend('F6').map((p) => p.value)).toEqual([20])
+  })
+
+  it('derives aligned business Live Trend KPIs per module, purges v1 trends, and enriches SQL-backed KPIs', async () => {
+    // Every module spec must expose localized Live Trend labels
+    Object.values(MODULE_SPECS).forEach((spec) => {
+      expect(spec.trendMetric?.label.length).toBeGreaterThan(0)
+      expect(spec.trendMetric?.labelZh.length).toBeGreaterThan(0)
+    })
+
+    // Seed legacy v1 cache to verify clean purge on attachHost
+    sessionStorage.setItem('greptimedb_insight_trends_v1:http://localhost:4000', JSON.stringify({ D10: [[1, 99999]] }))
+
+    const baseMs = 1_700_000_000_000
+    const provider = new DirectMetricsProvider()
+    provider.attachHost('http://localhost:4000')
+    expect(sessionStorage.getItem('greptimedb_insight_trends_v1:http://localhost:4000')).toBeNull()
+
+    vi.spyOn(axios, 'get')
+      .mockResolvedValueOnce(
+        [
+          'greptime_servers_http_requests_elapsed_count{code="200",path="/v1/sql"} 100',
+          'greptime_servers_http_requests_elapsed_count{code="200",path="/metrics"} 50',
+          'greptime_servers_mysql_query_elapsed_count{db="public"} 10',
+          'greptime_servers_http_logs_ingestion_counter{db="public"} 100',
+          'greptime_servers_loki_logs_ingestion_counter{db="public"} 50',
+          'greptime_servers_prometheus_remote_write_samples{db="public"} 200',
+          'greptime_mito_request_wait_time_bucket{worker="0",le="0.01"} 0',
+          'greptime_mito_request_wait_time_bucket{worker="0",le="0.05"} 10',
+          'greptime_mito_request_wait_time_bucket{worker="0",le="+Inf"} 10',
+          'greptime_index_apply_elapsed_bucket{type="inverted_index",le="0.01"} 0',
+          'greptime_index_apply_elapsed_bucket{type="inverted_index",le="0.02"} 10',
+          'greptime_index_apply_elapsed_bucket{type="inverted_index",le="+Inf"} 10',
+          'greptime_mito_cache_hit{type="page"} 90',
+          'greptime_mito_cache_miss{type="page"} 10',
+          'greptime_runtime_threads_alive 40',
+          'greptime_runtime_threads_idle 30',
+        ].join('\n') as any
+      )
+      .mockResolvedValueOnce(
+        [
+          'greptime_servers_http_requests_elapsed_count{code="200",path="/v1/sql"} 200',
+          'greptime_servers_http_requests_elapsed_count{code="200",path="/metrics"} 500',
+          'greptime_servers_mysql_query_elapsed_count{db="public"} 60',
+          'greptime_servers_http_logs_ingestion_counter{db="public"} 400',
+          'greptime_servers_loki_logs_ingestion_counter{db="public"} 250',
+          'greptime_servers_prometheus_remote_write_samples{db="public"} 1200',
+          'greptime_mito_request_wait_time_bucket{worker="0",le="0.01"} 0',
+          'greptime_mito_request_wait_time_bucket{worker="0",le="0.05"} 20',
+          'greptime_mito_request_wait_time_bucket{worker="0",le="+Inf"} 20',
+          'greptime_index_apply_elapsed_bucket{type="inverted_index",le="0.01"} 0',
+          'greptime_index_apply_elapsed_bucket{type="inverted_index",le="0.02"} 20',
+          'greptime_index_apply_elapsed_bucket{type="inverted_index",le="+Inf"} 20',
+          'greptime_mito_cache_hit{type="page"} 180',
+          'greptime_mito_cache_miss{type="page"} 20',
+          'greptime_runtime_threads_alive 40',
+          'greptime_runtime_threads_idle 20',
+        ].join('\n') as any
+      )
+
+    const nowSpy = vi.spyOn(Date, 'now')
+    nowSpy.mockReturnValue(baseMs)
+    await provider.sample()
+    nowSpy.mockReturnValue(baseMs + 10_000)
+    await provider.sample()
+
+    // F1 sums non-health HTTP (10/s) + MySQL (5/s) = 15 req/s (ignoring /metrics scrape burst)
+    expect(provider.getModuleTrend('F1').map((p) => p.value)).toEqual([15])
+    // F3 records PRW samples rate (1000/10s = 100 samples/s)
+    expect(provider.getModuleTrend('F3').map((p) => p.value)).toEqual([100])
+    // F4 sums HTTP logs (30/s) + Loki (20/s) = 50 docs/s
+    expect(provider.getModuleTrend('F4').map((p) => p.value)).toEqual([50])
+    // D3 records Max Worker Wait P99 in ms (~49.6ms)
+    expect(provider.getModuleTrend('D3')[0].value).toBeGreaterThan(40)
+    // D10 records Max Index Apply P99 in ms (~19.9ms)
+    expect(provider.getModuleTrend('D10')[0].value).toBeGreaterThan(15)
+    // D11 records Page Cache Hit Rate % (90 / 100 = 90%)
+    expect(provider.getModuleTrend('D11').map((p) => p.value)).toEqual([90])
+    // D16 records Runtime Idle Ratio % (30/40 = 75%, then 20/40 = 50%)
+    expect(provider.getModuleTrend('D16').map((p) => p.value)).toEqual([75, 50])
+
+    // Snapshot enrichment populates SQL-backed CPU%, Active Queries, and Persisted Storage Used
+    const snap = buildInsightSnapshot({
+      telemetry: createEmptyTelemetry(),
+      info: {
+        deployMode: 'standalone',
+        nodeCount: 1,
+        hostname: 'node',
+        addr: '127.0.0.1:4000',
+        version: '1.4.0',
+        gitCommit: 'abc',
+        uptime: '1m',
+        cpuUsedMillicores: 1200,
+        cpuTotalMillicores: 4000, // 30%
+        memUsedBytes: null,
+        memTotalBytes: null,
+        databases: 1,
+        tables: 5,
+        totalRegions: 10,
+        leaderRegions: 10,
+        followerRegions: 0,
+        totalRows: 100,
+        totalDiskBytes: 5_000_000,
+        sstBytes: 2_000_000,
+        sstNum: 4,
+        indexBytes: 100_000,
+        manifestBytes: 400_000,
+        memtableBytes: 1_000_000,
+        activeProcedures: 0,
+        flowsCount: 0,
+        compactionTasksCount: 0,
+        runningQueries: [{ id: '1', query: 'SELECT 1', elapsedMs: 12, client: 'http' }],
+      },
+      limits: { writeBufferMB: null, queryMemoryMB: null, scanMemoryMB: null, writeCacheGB: null },
+      activeSource: 'metrics',
+      sampleCount: 2,
+      isSamplingRates: false,
+    })
+    provider.enrichTrendsFromSnapshot(snap)
+    expect(provider.getModuleTrend('host_resources').map((p) => p.value)).toEqual([30])
+    expect(provider.getModuleTrend('F2').map((p) => p.value)).toEqual([1])
+    expect(provider.getModuleTrend('storage').map((p) => p.value)).toEqual([2_500_000])
+  })
+})
+
+describe('GitHub version tag & commit link helpers', () => {
+  it('builds valid GreptimeDB release tag and commit URLs while rejecting non-release or invalid inputs', () => {
+    expect(buildGreptimeReleaseUrl('1.4.0-beta.3')).toBe(
+      'https://github.com/GreptimeTeam/greptimedb/releases/tag/v1.4.0-beta.3'
+    )
+    expect(buildGreptimeReleaseUrl('v1.0.0')).toBe('https://github.com/GreptimeTeam/greptimedb/releases/tag/v1.0.0')
+    expect(buildGreptimeReleaseUrl('1.2.3-rc.1')).toBe(
+      'https://github.com/GreptimeTeam/greptimedb/releases/tag/v1.2.3-rc.1'
+    )
+    expect(buildGreptimeReleaseUrl('1.4.0-nightly.20260101')).toBeNull()
+    expect(buildGreptimeReleaseUrl('unknown')).toBeNull()
+
+    expect(buildGreptimeCommitUrl('8a0ec22')).toBe('https://github.com/GreptimeTeam/greptimedb/commit/8a0ec22')
+    expect(buildGreptimeCommitUrl('8a0ec22638ffac12759cdc000913309753d9811f-dirty')).toBe(
+      'https://github.com/GreptimeTeam/greptimedb/commit/8a0ec22638ffac12759cdc000913309753d9811f'
+    )
+    expect(formatShortCommit('8a0ec22638ffac12759cdc000913309753d9811f')).toBe('8a0ec22')
+    expect(buildGreptimeCommitUrl('unknown')).toBeNull()
+    expect(buildGreptimeCommitUrl('')).toBeNull()
   })
 })
 

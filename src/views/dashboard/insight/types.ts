@@ -81,6 +81,7 @@ export interface DetailMetricRow {
   label: string
   value: string
   level?: WatermarkLevel
+  href?: string
 }
 
 export interface TrendPoint {

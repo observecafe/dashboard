@@ -223,8 +223,19 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
       }
     }
   } else if (hasTable(cache, 'build_info') && hasCol(schema, 'build_info', 'pkg_version')) {
-    const { data: res } = await runInsightSQL(`SELECT pkg_version FROM information_schema.build_info LIMIT 1`)
-    if (res?.rows?.[0]?.[0]) data.version = toStr(res.rows[0][0])
+    const buildCols = ['pkg_version', 'git_commit_short', 'git_commit'].filter((c) => hasCol(schema, 'build_info', c))
+    const { data: res } = await runInsightSQL(
+      `SELECT ${buildCols.join(', ')} FROM information_schema.build_info LIMIT 1`
+    )
+    const row = res?.rows?.[0]
+    if (res && row) {
+      const iVer = res.columns.indexOf('pkg_version')
+      const iShort = res.columns.indexOf('git_commit_short')
+      const iFull = res.columns.indexOf('git_commit')
+      if (iVer >= 0 && row[iVer]) data.version = toStr(row[iVer])
+      if (iShort >= 0 && row[iShort]) data.gitCommit = toStr(row[iShort])
+      else if (iFull >= 0 && row[iFull]) data.gitCommit = toStr(row[iFull])
+    }
   }
 
   const tasks: Array<Promise<void>> = []

@@ -44,9 +44,9 @@ export default function useInsightEngine() {
   let inFlight = false
   let pendingRefresh = false
 
-  function rebuildFromCache() {
+  function rebuildFromCache(enrichTrends = false) {
     if (!lastInfo) return
-    snapshot.value = buildInsightSnapshot({
+    const built = buildInsightSnapshot({
       telemetry: lastTelemetry,
       info: lastInfo,
       limits: settings.limits,
@@ -54,6 +54,10 @@ export default function useInsightEngine() {
       sampleCount: directProvider.sampleCount,
       isSamplingRates: resolvedSource.value === 'metrics' && !directProvider.hasDelta,
     })
+    if (enrichTrends && resolvedSource.value === 'metrics') {
+      directProvider.enrichTrendsFromSnapshot(built)
+    }
+    snapshot.value = built
   }
 
   function clearTimer() {
@@ -116,7 +120,7 @@ export default function useInsightEngine() {
         }
       }
 
-      rebuildFromCache()
+      rebuildFromCache(true)
     } finally {
       loading.value = false
       refreshing.value = false
@@ -156,7 +160,7 @@ export default function useInsightEngine() {
   watch(
     () => ({ ...settings.limits }),
     () => {
-      rebuildFromCache()
+      rebuildFromCache(true)
     }
   )
 

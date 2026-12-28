@@ -1,7 +1,6 @@
 import { fetchInsightDirectMetrics, fetchInsightRunningConfig } from '@/api/insight'
 import { readJSON, removeKey, sessionStore, writeJSON } from '@/utils/storage'
-import type { InsightLimits, TrendPoint } from '../types'
-import { MODULE_SPECS, type ModuleSpec } from '../spec/modules'
+import type { InsightLimits, InsightSnapshot, TrendPoint } from '../types'
 import { MetricsRingBuffer, parsePrometheusText } from './prom-text-parser'
 import { createEmptyTelemetry, type TelemetryMetrics } from './telemetry'
 
@@ -10,7 +9,8 @@ export const MIN_TREND_POINTS = 60
 export const MAX_TREND_POINTS = 1440
 export const BASELINE_MAX_AGE_MS = 5 * 60 * 1000
 const BASELINE_MAX_BYTES = 1_000_000
-const TREND_STORAGE_PREFIX = 'greptimedb_insight_trends_v1:'
+const LEGACY_TREND_STORAGE_PREFIX = 'greptimedb_insight_trends_v1:'
+const TREND_STORAGE_PREFIX = 'greptimedb_insight_trends_v2:'
 const BASELINE_STORAGE_PREFIX = 'greptimedb_insight_baseline_v1:'
 
 function stripPrometheusComments(text: string): string {
@@ -70,6 +70,146 @@ function parseHumanSizeToMB(raw: string): number | null {
   return null
 }
 
+function sumDefinedValues(...vals: Array<number | null | undefined>): number | null {
+  let sum = 0
+  let any = false
+  for (let i = 0; i < vals.length; i += 1) {
+    const v = vals[i]
+    if (v !== null && v !== undefined && Number.isFinite(v)) {
+      sum += v
+      any = true
+    }
+  }
+  return any ? sum : null
+}
+
+function sumMatchingMap(map: Record<string, number>, pattern: RegExp): number | null {
+  let sum = 0
+  let any = false
+  Object.keys(map).forEach((k) => {
+    if (pattern.test(k) && Number.isFinite(map[k])) {
+      sum += map[k]
+      any = true
+    }
+  })
+  return any ? sum : null
+}
+
+function maxDefinedValues(vals: Array<number | null | undefined>): number | null {
+  let max: number | null = null
+  for (let i = 0; i < vals.length; i += 1) {
+    const v = vals[i]
+    if (v !== null && v !== undefined && Number.isFinite(v)) {
+      max = max === null ? v : Math.max(max, v)
+    }
+  }
+  return max
+}
+
+const F6_NON_ADDITIVE_STAGES = new Set(['build_physicalplan', 'merge_scan_poll', 'Insert Into'])
+const D4_WRITE_STAGES = ['prepare_ctx', 'write_wal', 'write_memtable']
+const D9_READ_STAGES = [
+  'prepare_scan',
+  'build_parts',
+  'build_reader',
+  'scan_memtable',
+  'fetch_pages',
+  'flat_merge',
+  'yield',
+]
+
+function sumStageMapMs(
+  map: Record<string, number>,
+  opts: { allowList?: string[]; exclude?: Set<string> } = {}
+): number | null {
+  if (map.total !== undefined && Number.isFinite(map.total)) {
+    return map.total
+  }
+  const keys = opts.allowList ?? Object.keys(map).filter((k) => !opts.exclude?.has(k))
+  let sum = 0
+  let any = false
+  keys.forEach((k) => {
+    const v = map[k]
+    if (v !== undefined && Number.isFinite(v) && v > 0) {
+      sum += v
+      any = true
+    }
+  })
+  return any ? sum : null
+}
+
+function computePrimaryCacheHitPct(t: TelemetryMetrics): number | null {
+  const tryType = (type: string): number | null => {
+    const h = t.cacheHitByType[type] ?? 0
+    const m = t.cacheMissByType[type] ?? 0
+    return h + m > 0 ? (h / (h + m)) * 100 : null
+  }
+  const pageHit = tryType('page')
+  if (pageHit !== null) return pageHit
+  const sstHit = tryType('sst_meta')
+  if (sstHit !== null) return sstHit
+  let totalHit = 0
+  let totalMiss = 0
+  Object.keys(t.cacheHitByType).forEach((k) => {
+    if (!/_result$/.test(k)) totalHit += t.cacheHitByType[k] ?? 0
+  })
+  Object.keys(t.cacheMissByType).forEach((k) => {
+    if (!/_result$/.test(k)) totalMiss += t.cacheMissByType[k] ?? 0
+  })
+  return totalHit + totalMiss > 0 ? (totalHit / (totalHit + totalMiss)) * 100 : null
+}
+
+/**
+ * Derive each L3 module's single canonical Live Trend scalar directly from
+ * extracted TelemetryMetrics so chart curves stay 1:1 aligned with card KPIs.
+ */
+function extractTelemetryTrendValues(t: TelemetryMetrics): Record<string, number | null> {
+  const otlpRows = sumDefinedValues(t.otlpMetricsRate, t.otlpLogsRate, t.otlpTracesRate)
+  const logsDocs = sumDefinedValues(t.logsHttpRate, t.lokiLogsRate, t.esDocsRate)
+  const totalWriteRows =
+    t.ingestRowsRate ?? t.mitoWriteRowsRate ?? sumDefinedValues(t.prwSamplesRate, otlpRows, logsDocs)
+  const putQps = sumMatchingMap(t.regionReqQpsByType, /^(put|puts|insert|inserts|row_insert|row_inserts)$/i)
+  const bulkQps = sumMatchingMap(t.regionReqQpsByType, /bulk/i)
+  const queryQps = sumMatchingMap(t.regionReqQpsByType, /^(query|scan|get)$/i) ?? t.mitoScanQps
+  const threadsIdlePct =
+    t.threadsIdle !== null && t.threadsAlive && t.threadsAlive > 0
+      ? Math.min(100, (t.threadsIdle / t.threadsAlive) * 100)
+      : null
+  const opReadBytes = sumMatchingMap(t.opendalBytesByOp, /read/i)
+  const opWriteBytes = sumMatchingMap(t.opendalBytesByOp, /write/i)
+
+  return {
+    host_resources: t.processCpuPct,
+    ingress: totalWriteRows,
+    F1: sumDefinedValues(t.httpQps, t.grpcQps, t.mysqlQps, t.pgQps),
+    F2: t.processListGauge,
+    F3: t.prwSamplesRate,
+    F4: logsDocs,
+    F5: t.ingestRowsRate ?? t.mitoWriteRowsRate,
+    F6: sumStageMapMs(t.queryStageAvgMs, { exclude: F6_NON_ADDITIVE_STAGES }),
+    F7: t.mergeScanRegions,
+    F8: t.metaCacheHitPct ?? t.pipelineCacheHitPct,
+    D1: sumDefinedValues(putQps, bulkQps, queryQps),
+    D2: t.mitoRegionCount,
+    D3: maxDefinedValues(Object.values(t.workerWaitP99Ms)),
+    D4: sumStageMapMs(t.writeStageAvgMs, { allowList: D4_WRITE_STAGES }),
+    D5: t.walWriteBytesRate,
+    D6: t.writeBufferBytes,
+    D7: t.flushBytesRate,
+    D8: sumDefinedValues(t.compactionInputBytesRate, t.compactionOutputBytesRate),
+    D9: sumStageMapMs(t.readStageAvgMs, { allowList: D9_READ_STAGES }),
+    D10: maxDefinedValues(Object.values(t.indexApplyP99MsByType)),
+    D11: computePrimaryCacheHitPct(t),
+    D12: t.manifestP99Ms,
+    D13: sumDefinedValues(opReadBytes, opWriteBytes),
+    D14: t.gcDeletedFilesRate ?? t.gcRunsRate,
+    D16: threadsIdlePct,
+    FL1: t.flowDirtyWindows,
+    FL2: t.flowBatchQueryP99Ms,
+    FL3: t.flowInRowsRate ?? t.flowOutRowsRate,
+  }
+}
+
 export class DirectMetricsProvider {
   /** Only keep the latest 2 full `/metrics` snapshots in memory (< 3 MB) for delta rates & P99. */
   private readonly buffer = new MetricsRingBuffer(2)
@@ -83,6 +223,8 @@ export class DirectMetricsProvider {
 
   private totalSamples = 0
 
+  private lastSampleTs = 0
+
   private available: boolean | null = null
 
   attachHost(hostKey: string): void {
@@ -92,7 +234,10 @@ export class DirectMetricsProvider {
     this.buffer.clear()
     this.trends.clear()
     this.totalSamples = 0
+    this.lastSampleTs = 0
     this.available = null
+    // Drop v1 cached trends whose metric definitions/units changed in v2
+    removeKey(`${LEGACY_TREND_STORAGE_PREFIX}${this.hostKey}`, sessionStore())
     this.hydrateBaselineFromSession()
     this.hydrateTrendsFromSession()
   }
@@ -143,6 +288,7 @@ export class DirectMetricsProvider {
       const now = Date.now()
       this.buffer.push(parsePrometheusText(text, now))
       this.totalSamples += 1
+      this.lastSampleTs = now
       this.available = true
       this.recordModuleTrends(now)
       this.persistTrendsToSession()
@@ -178,56 +324,37 @@ export class DirectMetricsProvider {
     })
   }
 
-  private resolveTrendValue(spec: ModuleSpec): number | null {
-    const tm = spec.trendMetric
-    if (!tm) return null
-    if (tm.kind === 'counter_rate') {
-      return this.buffer.getCounterRate(tm.candidates)
+  private upsertTrendPoint(moduleId: string, value: number | null, ts: number): void {
+    if (value === null || !Number.isFinite(value)) return
+    const rounded = roundTrendValue(value)
+    const existing = this.trends.get(moduleId) || []
+    if (existing.length > 0 && existing[existing.length - 1].ts === ts) {
+      existing[existing.length - 1] = { ts, value: rounded }
+    } else {
+      existing.push({ ts, value: rounded })
     }
-    if (tm.kind === 'histogram_stage_sum_ms') {
-      const nestedOrNonQueryStages = new Set(['build_physicalplan', 'merge_scan_poll', 'Insert Into'])
-      for (let i = 0; i < tm.candidates.length; i += 1) {
-        const name = tm.candidates[i]
-        if (this.buffer.hasAnyMetric([`${name}_sum`, `${name}_count`])) {
-          const byStage = this.buffer.getHistogramAvgByLabel(name, 'stage')
-          if (byStage.total !== undefined && Number.isFinite(byStage.total)) {
-            return byStage.total * 1000
-          }
-          const entries = Object.entries(byStage).filter(
-            ([stage, sec]) => !nestedOrNonQueryStages.has(stage) && Number.isFinite(sec)
-          )
-          if (entries.length > 0) {
-            return entries.reduce((acc, [, sec]) => acc + sec * 1000, 0)
-          }
-          if (this.buffer.length >= 2) return 0
-        }
-      }
-      return null
-    }
-    if (tm.kind === 'histogram_avg') {
-      for (let i = 0; i < tm.candidates.length; i += 1) {
-        const name = tm.candidates[i]
-        const sumRate = this.buffer.getCounterRate(`${name}_sum`)
-        const cntRate = this.buffer.getCounterRate(`${name}_count`)
-        if (sumRate !== null && cntRate !== null) {
-          return cntRate > 0 ? sumRate / cntRate : 0
-        }
-        const gauge = this.buffer.getGaugeSum(name)
-        if (gauge !== null) return gauge
-      }
-      return null
-    }
-    return this.buffer.getGaugeSum(tm.candidates)
+    this.trends.set(moduleId, this.pruneSeries(existing, ts))
   }
 
   private recordModuleTrends(now: number): void {
-    Object.values(MODULE_SPECS).forEach((spec) => {
-      const val = this.resolveTrendValue(spec)
-      if (val === null || !Number.isFinite(val)) return
-      const existing = this.trends.get(spec.id) || []
-      existing.push({ ts: now, value: roundTrendValue(val) })
-      this.trends.set(spec.id, this.pruneSeries(existing, now))
+    const telemetry = this.extractTelemetry()
+    const values = extractTelemetryTrendValues(telemetry)
+    Object.entries(values).forEach(([moduleId, val]) => {
+      this.upsertTrendPoint(moduleId, val, now)
     })
+  }
+
+  /**
+   * Upsert SQL-enriched snapshot KPIs (cluster_info CPU%, process_list Active Queries,
+   * region_statistics Persisted Storage, D2 region fallback) onto the latest sample timestamp.
+   */
+  enrichTrendsFromSnapshot(snapshot: InsightSnapshot): void {
+    const ts = this.lastSampleTs || Date.now()
+    this.upsertTrendPoint('host_resources', snapshot.process.cpuPct, ts)
+    this.upsertTrendPoint('F2', snapshot.frontend.f2.activeQueries, ts)
+    this.upsertTrendPoint('D2', snapshot.datanode.d2.mitoRegions, ts)
+    this.upsertTrendPoint('storage', snapshot.storage.totalDiskBytes, ts)
+    this.persistTrendsToSession()
   }
 
   private hydrateBaselineFromSession(): void {

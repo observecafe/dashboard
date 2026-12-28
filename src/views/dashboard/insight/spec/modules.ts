@@ -1,3 +1,12 @@
+export interface ModuleTrendSpec {
+  /** Human-readable English label of the single KPI plotted in Live Trend */
+  label: string
+  /** Human-readable Chinese label of the single KPI plotted in Live Trend */
+  labelZh: string
+  /** Display unit for formatting ('%', 'ms', 'B', 'B/s', 'rows/s', 'req/s', ...) */
+  unit: string
+}
+
 export interface ModuleSpec {
   id: string
   title: string
@@ -6,11 +15,7 @@ export interface ModuleSpec {
   desc: string
   descZh: string
   promql: string
-  trendMetric?: {
-    kind: 'counter_rate' | 'gauge' | 'histogram_avg' | 'histogram_stage_sum_ms'
-    candidates: string[]
-    unit: string
-  }
+  trendMetric?: ModuleTrendSpec
 }
 
 export const MODULE_SPECS: Record<string, ModuleSpec> = {
@@ -23,9 +28,9 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     descZh: 'Standalone 单进程内嵌 Frontend、Datanode 与 Flownode 共享的 CPU、内存与 Tokio 线程池水位。',
     promql: 'sum(rate(process_cpu_seconds_total[1m])) * 100',
     trendMetric: {
-      kind: 'gauge',
-      candidates: ['greptime_runtime_threads_idle', 'process_resident_memory_bytes'],
-      unit: '',
+      label: 'Process CPU Usage',
+      labelZh: '进程 CPU 使用率',
+      unit: '%',
     },
   },
   ingress: {
@@ -38,8 +43,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
       '汇总 Prometheus Remote Write、OTLP、Logs/Loki/ES、MySQL、PostgreSQL、gRPC、InfluxDB 的总写入、查询与错误率。',
     promql: 'sum(rate(greptime_table_operator_ingest_rows[1m]))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: ['greptime_table_operator_ingest_rows', 'greptime_mito_write_rows_total'],
+      label: 'Total Write Rate',
+      labelZh: '总写入速率',
       unit: 'rows/s',
     },
   },
@@ -54,8 +59,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql:
       'sum by (protocol) (rate(greptime_servers_error[1m]))\nhistogram_quantile(0.99, sum by (le) (rate(greptime_servers_http_requests_elapsed_bucket{path!~"/health|/metrics"}[1m])))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: ['greptime_servers_http_requests_elapsed_count', 'greptime_servers_grpc_requests_elapsed_count'],
+      label: 'Total Protocol QPS (HTTP / gRPC / MySQL / PG)',
+      labelZh: '多协议总请求 QPS',
       unit: 'req/s',
     },
   },
@@ -70,9 +75,9 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql:
       'greptime_servers_request_memory_in_use_bytes / greptime_servers_request_memory_limit_bytes\nrate(greptime_servers_request_memory_rejected_total[1m])',
     trendMetric: {
-      kind: 'gauge',
-      candidates: ['greptime_servers_request_memory_in_use_bytes', 'greptime_process_list_count'],
-      unit: 'B',
+      label: 'Active Queries',
+      labelZh: '活跃查询并发数',
+      unit: 'queries',
     },
   },
   F3: {
@@ -84,14 +89,9 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     descZh: 'Prometheus Remote Write 与逻辑表的写入聚合缓冲层；出现 dropped_rows 代表丢数据风险，触发严重告警。',
     promql: 'greptime_prom_store_pending_rows\nrate(greptime_pending_rows_flush_dropped_rows[1m])',
     trendMetric: {
-      kind: 'gauge',
-      candidates: [
-        'greptime_prom_store_pending_rows',
-        'greptime_table_batcher_pending_rows',
-        'greptime_prom_store_pending_batches',
-        'greptime_table_batcher_pending_batches',
-      ],
-      unit: 'rows',
+      label: 'PRW Samples Rate',
+      labelZh: 'PRW 样本写入速率',
+      unit: 'samples/s',
     },
   },
   F4: {
@@ -104,12 +104,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql:
       'sum(rate(greptime_servers_http_logs_ingestion_counter[1m])) + sum(rate(greptime_servers_loki_logs_ingestion_counter[1m])) + sum(rate(greptime_servers_elasticsearch_logs_docs_count[1m]))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: [
-        'greptime_servers_http_logs_ingestion_counter',
-        'greptime_servers_loki_logs_ingestion_counter',
-        'greptime_servers_elasticsearch_logs_docs_count',
-      ],
+      label: 'Logs Ingest Rate (HTTP / Loki / ES)',
+      labelZh: '日志总入库速率',
       unit: 'docs/s',
     },
   },
@@ -122,8 +118,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     descZh: '负责自动建表/加列、Bulk 批量写入、删除操作，以及向 Flownode 发送脏窗口镜像通知。',
     promql: 'sum(rate(greptime_table_operator_ingest_rows[1m]))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: ['greptime_table_operator_ingest_rows'],
+      label: 'Ingest Rows Rate',
+      labelZh: 'Operator 写入行速率',
       unit: 'rows/s',
     },
   },
@@ -137,8 +133,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql:
       'sum by (stage) (rate(greptime_query_stage_elapsed_sum[1m])) / sum by (stage) (rate(greptime_query_stage_elapsed_count[1m]))',
     trendMetric: {
-      kind: 'histogram_stage_sum_ms',
-      candidates: ['greptime_query_stage_elapsed'],
+      label: 'Query Avg Latency',
+      labelZh: '查询阶段平均总耗时',
       unit: 'ms',
     },
   },
@@ -151,8 +147,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     descZh: '跟踪跨 Region 扫描扇出数、MergeScan 错误、查询下推回退错误与动态过滤器分发。',
     promql: 'greptime_query_merge_scan_regions\nrate(greptime_query_merge_scan_errors_total[1m])',
     trendMetric: {
-      kind: 'histogram_avg',
-      candidates: ['greptime_query_merge_scan_regions'],
+      label: 'MergeScan Region Fan-out',
+      labelZh: 'MergeScan 平均扇出 Region 数',
       unit: 'regions',
     },
   },
@@ -166,9 +162,9 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql:
       'sum by (type) (rate(greptime_meta_cache_container_hit[1m])) / (sum by (type) (rate(greptime_meta_cache_container_hit[1m])) + sum by (type) (rate(greptime_meta_cache_container_miss[1m])))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: ['greptime_meta_cache_container_cache_get', 'greptime_catalog_kv_get', 'greptime_frontend_cache_hit'],
-      unit: 'ops/s',
+      label: 'Meta Cache Hit Rate',
+      labelZh: '元数据缓存命中率',
+      unit: '%',
     },
   },
   D1: {
@@ -180,11 +176,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     descZh: 'Datanode Region 统一请求入口，按 put / bulk / query / ddl 统计吞吐、P99 延迟与失败率。',
     promql: 'sum by (datanode_region_request_type) (rate(greptime_datanode_handle_region_request_elapsed_count[1m]))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: [
-        'greptime_datanode_handle_region_request_elapsed_count',
-        'greptime_mito_handle_request_elapsed_count',
-      ],
+      label: 'Region Requests QPS (Put + Bulk + Query)',
+      labelZh: 'Region 读写总请求 QPS',
       unit: 'ops/s',
     },
   },
@@ -197,8 +190,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     descZh: '展示 Mito2 主时序引擎的 Region 规模及 Metric Engine 逻辑表到物理 Region 的映射状态。',
     promql: 'sum(greptime_mito_region_count)\ngreptime_metric_engine_logical_region_count',
     trendMetric: {
-      kind: 'gauge',
-      candidates: ['greptime_mito_region_count', 'greptime_metric_engine_logical_region_count'],
+      label: 'Mito2 Internal Regions',
+      labelZh: 'Mito2 Region 总数',
       unit: 'regions',
     },
   },
@@ -211,9 +204,9 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     descZh: 'Mito2 每 Worker 事件循环调度状态：每个格子代表一个 Worker，颜色映射队列等待 P99，⚠ 标识写入停顿。',
     promql: 'histogram_quantile(0.99, sum by (worker, le) (rate(greptime_mito_request_wait_time_bucket[1m])))',
     trendMetric: {
-      kind: 'gauge',
-      candidates: ['greptime_mito_write_inflight_batches', 'greptime_mito_write_stalling_count'],
-      unit: 'batches',
+      label: 'Max Worker Wait P99',
+      labelZh: 'Worker 最大排队等待 P99',
+      unit: 'ms',
     },
   },
   D4: {
@@ -226,9 +219,9 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql:
       'sum by (stage) (rate(greptime_mito_write_stage_elapsed_sum[1m])) / sum by (stage) (rate(greptime_mito_write_stage_elapsed_count[1m]))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: ['greptime_mito_write_rows_total'],
-      unit: 'rows/s',
+      label: 'Write Stage Avg Latency',
+      labelZh: '写入路径平均耗时',
+      unit: 'ms',
     },
   },
   D5: {
@@ -241,13 +234,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql:
       'sum(rate(raft_engine_write_size_sum[1m]))\nhistogram_quantile(0.99, sum by (le) (rate(raft_engine_sync_log_duration_seconds_bucket[1m])))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: [
-        'raft_engine_write_size_sum',
-        'greptime_logstore_op_bytes_total',
-        'greptime_logstore_kafka_client_bytes_total',
-        'greptime_logstore_object_store_wal_object_bytes_sum',
-      ],
+      label: 'WAL Write Throughput',
+      labelZh: 'WAL 写入带宽',
       unit: 'B/s',
     },
   },
@@ -261,8 +249,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
       '监控全局 Write Buffer 内存占用、活跃时间线（series）与 field builder 数量；逼近上限将触发 Flush 或 Write Stall。',
     promql: 'greptime_mito_write_buffer_bytes\ngreptime_mito_memtable_active_series_count',
     trendMetric: {
-      kind: 'gauge',
-      candidates: ['greptime_mito_write_buffer_bytes'],
+      label: 'Write Buffer Memory',
+      labelZh: '写缓冲内存占用',
       unit: 'B',
     },
   },
@@ -275,8 +263,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     descZh: '监控 Memtable 刷盘为 Parquet SST 的在途任务数、刷盘吞吐（MB/s）、耗时与失败率。',
     promql: 'greptime_mito_inflight_flush_count\nsum(rate(greptime_mito_flush_bytes_total[1m]))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: ['greptime_mito_flush_bytes_total'],
+      label: 'Flush Throughput',
+      labelZh: 'Flush 刷盘吞吐',
       unit: 'B/s',
     },
   },
@@ -290,9 +278,9 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql:
       'greptime_mito_compaction_memory_in_use_bytes / greptime_mito_compaction_memory_limit_bytes\ngreptime_mito_inflight_compaction_count',
     trendMetric: {
-      kind: 'gauge',
-      candidates: ['greptime_mito_compaction_memory_in_use_bytes', 'greptime_mito_inflight_compaction_count'],
-      unit: 'B',
+      label: 'Compaction I/O (In + Out)',
+      labelZh: 'Compaction 读写吞吐',
+      unit: 'B/s',
     },
   },
   D9: {
@@ -305,9 +293,9 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql:
       'sum by (stage) (rate(greptime_mito_read_stage_elapsed_sum[1m])) / sum by (stage) (rate(greptime_mito_read_stage_elapsed_count[1m]))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: ['greptime_mito_read_rows_return_sum', 'greptime_mito_read_rows_total'],
-      unit: 'rows/s',
+      label: 'Scan Avg Latency',
+      labelZh: '扫描路径平均耗时',
+      unit: 'ms',
     },
   },
   D10: {
@@ -319,9 +307,9 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     descZh: '按倒排、布隆、全文索引拆分应用 P99 耗时、行组裁剪贡献比例与索引构建吞吐。',
     promql: 'histogram_quantile(0.99, sum by (type, le) (rate(greptime_index_apply_elapsed_bucket[1m])))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: ['greptime_index_create_rows_total'],
-      unit: 'rows/s',
+      label: 'Max Index Apply P99',
+      labelZh: '索引应用最大 P99',
+      unit: 'ms',
     },
   },
   D11: {
@@ -334,9 +322,9 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql:
       'sum by (type) (rate(greptime_mito_cache_hit[1m])) / (sum by (type) (rate(greptime_mito_cache_hit[1m])) + sum by (type) (rate(greptime_mito_cache_miss[1m])))',
     trendMetric: {
-      kind: 'gauge',
-      candidates: ['greptime_mito_cache_bytes'],
-      unit: 'B',
+      label: 'Page Cache Hit Rate',
+      labelZh: 'Page 缓存命中率',
+      unit: '%',
     },
   },
   D12: {
@@ -348,9 +336,9 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     descZh: '监控 Region Manifest 读写与 Checkpoint 延迟。',
     promql: 'histogram_quantile(0.99, sum by (op, le) (rate(greptime_manifest_op_elapsed_bucket[1m])))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: ['greptime_manifest_op_elapsed_count'],
-      unit: 'ops/s',
+      label: 'Manifest Op P99',
+      labelZh: 'Manifest 操作 P99',
+      unit: 'ms',
     },
   },
   D13: {
@@ -363,8 +351,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql:
       'sum by (operation) (rate(opendal_operation_bytes_sum[1m]))\nsum(rate(opendal_operation_errors_total{error!="NotFound"}[1m]))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: ['opendal_operation_bytes_sum', 'opendal_operation_duration_seconds_count'],
+      label: 'Storage I/O Bandwidth (Read + Write)',
+      labelZh: '存储读写总带宽',
       unit: 'B/s',
     },
   },
@@ -377,8 +365,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     descZh: '监控废弃 SST 与索引文件的后台 GC 运行次数、清理文件数与错误计数。',
     promql: 'sum(rate(greptime_mito_gc_runs_total[1m]))\nsum(rate(greptime_mito_gc_errors_total[1m]))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: ['greptime_mito_gc_files_deleted_total', 'greptime_mito_gc_runs_total'],
+      label: 'GC Deleted Files Rate',
+      labelZh: 'GC 清理文件速率',
       unit: 'files/s',
     },
   },
@@ -391,9 +379,9 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     descZh: '监控各 Tokio 线程池存活与空闲线程比例；延迟飙升时若空闲率过低说明执行器饱和。',
     promql: 'sum(greptime_runtime_threads_idle) / sum(greptime_runtime_threads_alive)',
     trendMetric: {
-      kind: 'gauge',
-      candidates: ['greptime_runtime_threads_idle'],
-      unit: 'threads',
+      label: 'Runtime Idle Ratio',
+      labelZh: '线程池空闲率',
+      unit: '%',
     },
   },
   storage: {
@@ -406,8 +394,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql:
       'SELECT SUM(disk_size), SUM(sst_size), SUM(index_size), SUM(manifest_size), SUM(sst_num) FROM information_schema.region_statistics',
     trendMetric: {
-      kind: 'gauge',
-      candidates: ['greptime_mito_region_sst_bytes'],
+      label: 'Persisted Storage Used',
+      labelZh: '持久化存储总量',
       unit: 'B',
     },
   },
@@ -420,9 +408,9 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     descZh: 'BatchingEngine 缓存的待计算脏时间窗口数量与接收速率。',
     promql: 'sum(greptime_flow_batching_engine_bulk_mark_time_window)',
     trendMetric: {
-      kind: 'gauge',
-      candidates: ['greptime_flow_batching_engine_bulk_mark_time_window'],
-      unit: 'windows',
+      label: 'Dirty Windows',
+      labelZh: '待处理脏窗口数',
+      unit: 'win',
     },
   },
   FL2: {
@@ -435,9 +423,9 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql:
       'sum(rate(greptime_flow_batching_engine_query_time_secs_sum[1m])) / sum(rate(greptime_flow_batching_engine_query_time_secs_count[1m]))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: ['greptime_flow_batching_start_query_count', 'greptime_flow_batching_engine_query_time_secs_count'],
-      unit: 'ops/s',
+      label: 'Batch Query Avg Latency',
+      labelZh: '批处理查询平均耗时',
+      unit: 'ms',
     },
   },
   FL3: {
@@ -450,8 +438,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql:
       'sum by (direction) (rate(greptime_flow_processed_rows[1m]))\nsum(rate(greptime_flow_batching_error_count[1m]))',
     trendMetric: {
-      kind: 'counter_rate',
-      candidates: ['greptime_flow_processed_rows'],
+      label: 'Flow Input Rows Rate',
+      labelZh: 'Flow 输入行速率',
       unit: 'rows/s',
     },
   },

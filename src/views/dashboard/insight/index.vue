@@ -54,10 +54,19 @@
     <!-- ==================== 2. SECONDARY STATUS & ALERT TOOLBAR (.gpt-results-toolbar) ==================== -->
     <div v-if="!isCluster && snapshot" class="gpt-results-toolbar insight-status-bar tabular">
       <div class="insight-status-bar__left">
-        <strong v-if="snapshot.process.version" class="insight-status-bar__ver">
-          GreptimeDB v{{ snapshot.process.version }}
-        </strong>
-        <span v-if="snapshot.process.version" class="status-sep">·</span>
+        <template v-if="snapshot.process.version">
+          <a
+            v-if="versionReleaseUrl"
+            :href="versionReleaseUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="insight-status-bar__ver insight-gh-link"
+          >
+            GreptimeDB {{ normalizedVersionTag }}
+          </a>
+          <strong v-else class="insight-status-bar__ver">GreptimeDB {{ normalizedVersionTag }}</strong>
+          <span class="status-sep">·</span>
+        </template>
         <span>{{ activeSourceLabel }}</span>
         <template v-if="snapshot.activeSource === 'metrics'">
           <span class="status-sep">·</span>
@@ -130,7 +139,25 @@
             {{ $t('insight.clusterNotice.desc', { nodes: snapshot.nodeCount }) }}
           </p>
           <div class="cluster-notice-card__meta tabular">
-            <span v-if="snapshot.process.version">GreptimeDB v{{ snapshot.process.version }}</span>
+            <a
+              v-if="snapshot.process.version && versionReleaseUrl"
+              :href="versionReleaseUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="insight-gh-link"
+            >
+              GreptimeDB {{ normalizedVersionTag }}
+            </a>
+            <span v-else-if="snapshot.process.version">GreptimeDB {{ normalizedVersionTag }}</span>
+            <a
+              v-if="shortGitCommit && gitCommitUrl"
+              :href="gitCommitUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="insight-gh-link insight-gh-link--commit"
+            >
+              {{ shortGitCommit }}
+            </a>
             <span v-if="snapshot.process.addr || appStore.host">{{ snapshot.process.addr || appStore.host }}</span>
           </div>
           <a-button type="outline" size="small" :loading="refreshing" @click="refreshNow">
@@ -145,11 +172,37 @@
           <div id="process-header" class="process-header">
             <div class="process-identity">
               <span class="process-badge">{{ $t('insight.process.badge') }}</span>
-              <span class="process-host">{{
-                snapshot.process.hostname || snapshot.process.addr || appStore.host || 'localhost'
-              }}</span>
+              <span class="process-host" :title="`Host: ${processHostLabel}`">
+                <span class="process-host__prefix">Host</span>
+                {{ processHostLabel }}
+              </span>
               <span class="process-meta tabular">
-                {{ snapshot.process.version ? `v${snapshot.process.version}` : '' }}
+                <template v-if="normalizedVersionTag">
+                  <a
+                    v-if="versionReleaseUrl"
+                    :href="versionReleaseUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="insight-gh-link"
+                    :title="`GitHub Release ${normalizedVersionTag}`"
+                  >
+                    {{ normalizedVersionTag }}
+                  </a>
+                  <span v-else>{{ normalizedVersionTag }}</span>
+                </template>
+                <template v-if="shortGitCommit">
+                  <a
+                    v-if="gitCommitUrl"
+                    :href="gitCommitUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="insight-gh-link insight-gh-link--commit"
+                    :title="`GitHub Commit ${snapshot.process.gitCommit}`"
+                  >
+                    @{{ shortGitCommit }}
+                  </a>
+                  <span v-else class="process-commit-plain">@{{ shortGitCommit }}</span>
+                </template>
                 <template v-if="snapshot.process.uptime">
                   · {{ $t('insight.process.uptime') }} <strong>{{ snapshot.process.uptime }}</strong>
                 </template>
@@ -329,6 +382,12 @@
   import { useDateTimeFormat } from '@/hooks/use-date-time-format'
   import type { TrendPoint, WatermarkLevel } from './types'
   import {
+    buildGreptimeCommitUrl,
+    buildGreptimeReleaseUrl,
+    formatShortCommit,
+    normalizeVersionTag,
+  } from './spec/github-links'
+  import {
     formatBytes,
     formatCompactNumber,
     formatPercent,
@@ -372,6 +431,13 @@
   const trendPoints = ref<TrendPoint[]>([])
 
   const isCluster = computed(() => snapshot.value?.deployMode === 'cluster')
+  const processHostLabel = computed(
+    () => snapshot.value?.process.hostname || snapshot.value?.process.addr || appStore.host || 'localhost'
+  )
+  const normalizedVersionTag = computed(() => normalizeVersionTag(snapshot.value?.process.version))
+  const versionReleaseUrl = computed(() => buildGreptimeReleaseUrl(snapshot.value?.process.version))
+  const shortGitCommit = computed(() => formatShortCommit(snapshot.value?.process.gitCommit))
+  const gitCommitUrl = computed(() => buildGreptimeCommitUrl(snapshot.value?.process.gitCommit))
 
   const activeSourceLabel = computed(() => {
     const src = snapshot.value?.activeSource
@@ -837,18 +903,65 @@
   }
 
   .process-host {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     font-size: var(--gpt-font-md);
     font-weight: 700;
     color: var(--gpt-text-primary);
   }
 
+  .process-host__prefix {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--gpt-table-head-bg, #f4f2f8);
+    color: var(--gpt-text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
   .process-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     font-size: var(--gpt-font-base);
     color: var(--gpt-text-secondary);
 
     strong {
       color: var(--gpt-text-primary);
     }
+  }
+
+  .insight-gh-link {
+    color: var(--gpt-main-purple, #702fed);
+    font-weight: 600;
+    text-decoration: none;
+
+    &:hover {
+      text-decoration: underline;
+    }
+
+    &--commit {
+      font-family: var(--font-mono, monospace);
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(112, 47, 237, 0.07);
+      border: 1px solid rgba(112, 47, 237, 0.16);
+
+      &:hover {
+        background: rgba(112, 47, 237, 0.12);
+        text-decoration: none;
+      }
+    }
+  }
+
+  .process-commit-plain {
+    font-family: var(--font-mono, monospace);
+    font-size: 11px;
+    color: var(--gpt-text-secondary);
   }
 
   .sampling-pill {
