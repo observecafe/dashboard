@@ -91,7 +91,7 @@
         </div>
       </div>
 
-      <div v-else-if="snapshot" class="insight-scaler" :style="scalerStyle">
+      <div v-else-if="snapshot" ref="scalerRef" class="insight-scaler" :style="scalerStyle">
         <!-- STANDALONE PROCESS CONTAINER -->
         <div class="process-shell">
           <div id="process-header" class="process-header">
@@ -324,7 +324,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, ref, watch } from 'vue'
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
   import { useI18n } from 'vue-i18n'
   import { useAppStore } from '@/store'
   import { useDateTimeFormat } from '@/hooks/use-date-time-format'
@@ -361,6 +361,7 @@
 
   const pageRef = ref<HTMLElement | null>(null)
   const viewportRef = ref<HTMLElement | null>(null)
+  const scalerRef = ref<HTMLElement | null>(null)
   const fitScale = ref(false)
   const scaleFactor = ref(1)
   const limitsModalVisible = ref(false)
@@ -394,9 +395,13 @@
     return formatDateTime(snapshot.value.timestamp, 'TimestampMillisecond') || '--:--:--'
   })
 
-  const scalerStyle = computed(() => ({
-    transform: fitScale.value && scaleFactor.value < 1 ? `scale(${scaleFactor.value.toFixed(3)})` : undefined,
-  }))
+  const scalerStyle = computed(() => {
+    if (!fitScale.value || Math.abs(scaleFactor.value - 1) < 0.01) return undefined
+    return {
+      transform: `scale(${scaleFactor.value.toFixed(3)})`,
+      transformOrigin: scaleFactor.value < 1 ? 'top left' : 'center center',
+    }
+  })
 
   const activeModuleRows = computed(() => {
     if (!activeModuleId.value || !snapshot.value) return []
@@ -438,15 +443,37 @@
     return map[id] ?? 0
   })
 
+  function recomputeFitScale() {
+    if (!fitScale.value || !viewportRef.value) {
+      scaleFactor.value = 1
+      return
+    }
+    const availW = viewportRef.value.clientWidth - 36
+    const availH = viewportRef.value.clientHeight - 36
+    const natW = scalerRef.value?.offsetWidth || 1240
+    const natH = scalerRef.value?.offsetHeight || 760
+    const ratio = Math.min(availW / natW, availH / natH)
+    scaleFactor.value = Math.max(0.65, Math.min(1.28, ratio))
+  }
+
   function toggleFitScale() {
     fitScale.value = !fitScale.value
-    if (fitScale.value && viewportRef.value) {
-      const avail = viewportRef.value.clientWidth - 24
-      scaleFactor.value = Math.min(1, avail / 1200)
-    } else {
-      scaleFactor.value = 1
-    }
+    nextTick(recomputeFitScale)
   }
+
+  function handleWindowResize() {
+    if (fitScale.value) recomputeFitScale()
+  }
+
+  onMounted(() => {
+    window.addEventListener('resize', handleWindowResize)
+    document.addEventListener('fullscreenchange', handleWindowResize)
+  })
+
+  onBeforeUnmount(() => {
+    window.removeEventListener('resize', handleWindowResize)
+    document.removeEventListener('fullscreenchange', handleWindowResize)
+  })
 
   function toggleFullscreen() {
     if (!pageRef.value) return
@@ -486,13 +513,68 @@
 
 <style scoped lang="less">
   .insight-page {
+    --ins-shell-pad: 10px 12px;
+    --ins-shell-gap: 8px;
+    --ins-shell-radius: 12px;
+    --ins-role-radius: 8px;
+    --ins-role-pad: 8px;
+    --ins-role-gap: 7px;
+    --ins-card-radius: 6px;
+    --ins-card-pad: 8px;
+    --ins-card-title-fs: 11px;
+    --ins-body-fs: 11px;
+    --ins-metric-fs: 10.5px;
+    --ins-hero-fs: 17px;
+    --ins-mid-fs: 14px;
+    --ins-role-title-fs: 12px;
+    --ins-pipe-rate-fs: 11px;
+    --ins-pipe-sub-fs: 9.5px;
+
     display: flex;
     flex-direction: column;
     height: 100%;
     min-height: 0;
-    background: var(--gpt-bg-app, #f9f8f7);
+    background: var(--gpt-bg-app, #f6f5f9);
     color: var(--gpt-main-dark, #473460);
     overflow: hidden;
+
+    @media (min-width: 1800px) {
+      --ins-shell-pad: 16px 20px;
+      --ins-shell-gap: 12px;
+      --ins-shell-radius: 14px;
+      --ins-role-radius: 10px;
+      --ins-role-pad: 11px;
+      --ins-role-gap: 10px;
+      --ins-card-radius: 8px;
+      --ins-card-pad: 10px 11px;
+      --ins-card-title-fs: 12px;
+      --ins-body-fs: 11.5px;
+      --ins-metric-fs: 11px;
+      --ins-hero-fs: 20px;
+      --ins-mid-fs: 16px;
+      --ins-role-title-fs: 12.5px;
+      --ins-pipe-rate-fs: 11.5px;
+      --ins-pipe-sub-fs: 10px;
+    }
+
+    @media (min-width: 2200px) and (min-height: 1050px) {
+      --ins-shell-pad: 22px 26px;
+      --ins-shell-gap: 16px;
+      --ins-shell-radius: 16px;
+      --ins-role-radius: 12px;
+      --ins-role-pad: 14px;
+      --ins-role-gap: 12px;
+      --ins-card-radius: 10px;
+      --ins-card-pad: 12px 14px;
+      --ins-card-title-fs: 13px;
+      --ins-body-fs: 12.5px;
+      --ins-metric-fs: 12px;
+      --ins-hero-fs: 24px;
+      --ins-mid-fs: 18px;
+      --ins-role-title-fs: 13.5px;
+      --ins-pipe-rate-fs: 12.5px;
+      --ins-pipe-sub-fs: 11px;
+    }
   }
 
   .insight-toolbar {
@@ -612,10 +694,11 @@
     flex: 1;
     min-height: 0;
     overflow: auto;
-    padding: 10px 12px;
-    background-color: var(--gpt-bg-app, #f9f8f7);
-    background-image: radial-gradient(rgba(71, 52, 96, 0.065) 1px, transparent 1px);
-    background-size: 20px 20px;
+    display: flex;
+    flex-direction: column;
+    padding: clamp(10px, 1.8vh, 32px) clamp(12px, 2.2vw, 40px);
+    background: radial-gradient(ellipse 78% 52% at 50% 22%, rgba(112, 47, 237, 0.048), transparent 72%),
+      var(--gpt-bg-app, #f6f5f9);
   }
 
   .insight-loading {
@@ -685,22 +768,31 @@
   }
 
   .insight-scaler {
+    width: 100%;
     min-width: 1210px;
-    max-width: 1720px;
-    margin: 0 auto;
-    transform-origin: top left;
+    max-width: 1680px;
+    margin: auto;
+    transform-origin: center center;
     transition: transform 0.2s ease;
+
+    @media (min-width: 1800px) {
+      max-width: 1880px;
+    }
+
+    @media (min-width: 2200px) and (min-height: 1050px) {
+      max-width: 2080px;
+    }
   }
 
   .process-shell {
     background: var(--gpt-bg-panel, #ffffff);
-    border: 1px solid rgba(71, 52, 96, 0.14);
-    border-radius: 10px;
-    box-shadow: 0 2px 10px rgba(71, 52, 96, 0.05);
-    padding: 10px 12px;
+    border: 1px solid rgba(71, 52, 96, 0.11);
+    border-radius: var(--ins-shell-radius);
+    box-shadow: 0 1px 2px rgba(71, 52, 96, 0.04), 0 12px 32px -10px rgba(71, 52, 96, 0.08);
+    padding: var(--ins-shell-pad);
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--ins-shell-gap);
   }
 
   .process-header {
@@ -709,7 +801,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding-bottom: 8px;
+    padding-bottom: var(--ins-shell-gap);
     border-bottom: 1px solid rgba(71, 52, 96, 0.09);
   }
 
@@ -786,6 +878,14 @@
 
     &--sm {
       width: 172px;
+    }
+
+    @media (min-width: 2200px) and (min-height: 1050px) {
+      width: 268px;
+
+      &--sm {
+        width: 204px;
+      }
     }
   }
 
@@ -866,6 +966,28 @@
     display: grid;
     align-items: stretch;
     grid-template-columns: 164px 32px minmax(334px, 1fr) 34px minmax(436px, 1.32fr) 32px 176px;
+
+    @media (min-width: 1800px) {
+      grid-template-columns:
+        minmax(192px, 0.44fr)
+        minmax(42px, 50px)
+        minmax(420px, 1fr)
+        minmax(48px, 56px)
+        minmax(540px, 1.32fr)
+        minmax(42px, 50px)
+        minmax(204px, 0.48fr);
+    }
+
+    @media (min-width: 2200px) and (min-height: 1050px) {
+      grid-template-columns:
+        minmax(220px, 0.44fr)
+        minmax(48px, 60px)
+        minmax(480px, 1fr)
+        minmax(54px, 64px)
+        minmax(620px, 1.34fr)
+        minmax(48px, 60px)
+        minmax(236px, 0.48fr);
+    }
   }
 
   .fe-flow-col {

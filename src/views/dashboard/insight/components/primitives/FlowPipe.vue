@@ -95,7 +95,7 @@
   }
 
   .flow-pipe__rate {
-    font-size: 11px;
+    font-size: var(--ins-pipe-rate-fs, 11px);
     font-weight: 700;
     line-height: 1.2;
     margin-bottom: 3px;
@@ -109,7 +109,7 @@
   }
 
   .flow-pipe__sub {
-    font-size: 9.5px;
+    font-size: var(--ins-pipe-sub-fs, 9.5px);
     color: var(--gpt-text-secondary, #8b7ba8);
     margin-top: 2px;
     white-space: nowrap;

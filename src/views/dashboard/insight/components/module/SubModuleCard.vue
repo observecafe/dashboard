@@ -39,8 +39,8 @@
   .sub-card {
     background: var(--gpt-bg-panel, #ffffff);
     border: 1px solid rgba(71, 52, 96, 0.11);
-    border-radius: 6px;
-    padding: 8px;
+    border-radius: var(--ins-card-radius, 6px);
+    padding: var(--ins-card-pad, 8px);
     box-shadow: 0 1px 2px rgba(71, 52, 96, 0.03);
     cursor: pointer;
     transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
