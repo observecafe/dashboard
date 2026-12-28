@@ -729,6 +729,31 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
     // 6 conn errors + 4 HTTP 503 errors over 10s = 1.0/s; 404/NotFound ignored
     expect(p.extractTelemetry().opendalErrorRate).toBeCloseTo(1.0, 2)
   })
+
+  it('persists 60s window baseline anchor so rapid F5 reload avoids 0-row micro-window dip', async () => {
+    const host = 'http://localhost:4000/f5-smooth'
+    const nowSpy = vi.spyOn(Date, 'now')
+    const baseMs = 1_760_000_000_000
+
+    const p1 = new DirectMetricsProvider()
+    p1.attachHost(host)
+    vi.spyOn(axios, 'get')
+      .mockResolvedValueOnce('greptime_table_operator_ingest_rows 1000\n' as any)
+      .mockResolvedValueOnce('greptime_table_operator_ingest_rows 2000\n' as any)
+    nowSpy.mockReturnValue(baseMs)
+    await p1.sample()
+    nowSpy.mockReturnValue(baseMs + 10_000)
+    await p1.sample()
+
+    // Simulate F5 reload just 300ms later (0 new rows written during those 300ms)
+    const p2 = new DirectMetricsProvider()
+    p2.attachHost(host)
+    vi.spyOn(axios, 'get').mockResolvedValueOnce('greptime_table_operator_ingest_rows 2000\n' as any)
+    nowSpy.mockReturnValue(baseMs + 10_300)
+    await p2.sample()
+    // Should compute (2000 - 1000) / 10.3s ≈ 97 rows/s instead of (2000 - 2000) / 0.3s = 0 rows/s!
+    expect(p2.extractTelemetry().ingestRowsRate).toBeGreaterThan(90)
+  })
 })
 
 describe('GitHub version tag link helper', () => {

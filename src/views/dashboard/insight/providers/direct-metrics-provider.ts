@@ -225,6 +225,9 @@ export class DirectMetricsProvider {
   /** Lightweight per-module scalar trend history (`{ ts, value }`) bounded by 2h window & adaptive cap. */
   private readonly trends = new Map<string, TrendPoint[]>()
 
+  /** Recent compact `/metrics` snapshots (<= 60s) so F5 reload restores a smooth rate window instead of a 0ms gap. */
+  private readonly baselineHistory: Array<{ ts: number; compact: string }> = []
+
   private hostKey = ''
 
   private maxTrendPoints = computeAdaptiveTrendCap(10_000)
@@ -241,6 +244,7 @@ export class DirectMetricsProvider {
     this.hostKey = normalized
     this.buffer.clear()
     this.trends.clear()
+    this.baselineHistory.length = 0
     this.totalSamples = 0
     this.lastSampleTs = 0
     this.available = null
@@ -265,6 +269,7 @@ export class DirectMetricsProvider {
   reset(clearSessionStorage = false): void {
     this.buffer.clear()
     this.trends.clear()
+    this.baselineHistory.length = 0
     this.totalSamples = 0
     this.available = null
     if (clearSessionStorage && this.hostKey) {
@@ -384,6 +389,7 @@ export class DirectMetricsProvider {
     const parsed = parsePrometheusText(stored.text, stored.ts)
     if (parsed.metrics.size > 0) {
       this.buffer.push(parsed)
+      this.baselineHistory.push({ ts: stored.ts, compact: stored.text })
     }
   }
 
@@ -394,7 +400,13 @@ export class DirectMetricsProvider {
       removeKey(`${BASELINE_STORAGE_PREFIX}${this.hostKey}`, sessionStore())
       return
     }
-    writeJSON(`${BASELINE_STORAGE_PREFIX}${this.hostKey}`, { ts, text: compact }, sessionStore())
+    this.baselineHistory.push({ ts, compact })
+    // Keep frames within the 60s rate window (at least 1 entry) so F5 reload has a smooth multi-second dt
+    while (this.baselineHistory.length > 1 && ts - this.baselineHistory[0].ts > 60_000) {
+      this.baselineHistory.shift()
+    }
+    const anchor = this.baselineHistory[0]
+    writeJSON(`${BASELINE_STORAGE_PREFIX}${this.hostKey}`, { ts: anchor.ts, text: anchor.compact }, sessionStore())
   }
 
   private hydrateTrendsFromSession(): void {
