@@ -149,15 +149,6 @@
               GreptimeDB {{ normalizedVersionTag }}
             </a>
             <span v-else-if="snapshot.process.version">GreptimeDB {{ normalizedVersionTag }}</span>
-            <a
-              v-if="shortGitCommit && gitCommitUrl"
-              :href="gitCommitUrl"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="insight-gh-link insight-gh-link--commit"
-            >
-              {{ shortGitCommit }}
-            </a>
             <span v-if="snapshot.process.addr || appStore.host">{{ snapshot.process.addr || appStore.host }}</span>
           </div>
           <a-button type="outline" size="small" :loading="refreshing" @click="refreshNow">
@@ -189,19 +180,6 @@
                     {{ normalizedVersionTag }}
                   </a>
                   <span v-else>{{ normalizedVersionTag }}</span>
-                </template>
-                <template v-if="shortGitCommit">
-                  <a
-                    v-if="gitCommitUrl"
-                    :href="gitCommitUrl"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="insight-gh-link insight-gh-link--commit"
-                    :title="`GitHub Commit ${snapshot.process.gitCommit}`"
-                  >
-                    @{{ shortGitCommit }}
-                  </a>
-                  <span v-else class="process-commit-plain">@{{ shortGitCommit }}</span>
                 </template>
                 <template v-if="snapshot.process.uptime">
                   · {{ $t('insight.process.uptime') }} <strong>{{ snapshot.process.uptime }}</strong>
@@ -381,12 +359,7 @@
   import { useAppStore } from '@/store'
   import { useDateTimeFormat } from '@/hooks/use-date-time-format'
   import type { TrendPoint, WatermarkLevel } from './types'
-  import {
-    buildGreptimeCommitUrl,
-    buildGreptimeReleaseUrl,
-    formatShortCommit,
-    normalizeVersionTag,
-  } from './spec/github-links'
+  import { buildGreptimeReleaseUrl, normalizeVersionTag } from './spec/github-links'
   import {
     formatBytes,
     formatCompactNumber,
@@ -436,8 +409,6 @@
   )
   const normalizedVersionTag = computed(() => normalizeVersionTag(snapshot.value?.process.version))
   const versionReleaseUrl = computed(() => buildGreptimeReleaseUrl(snapshot.value?.process.version))
-  const shortGitCommit = computed(() => formatShortCommit(snapshot.value?.process.gitCommit))
-  const gitCommitUrl = computed(() => buildGreptimeCommitUrl(snapshot.value?.process.gitCommit))
 
   const activeSourceLabel = computed(() => {
     const src = snapshot.value?.activeSource
@@ -942,26 +913,6 @@
     &:hover {
       text-decoration: underline;
     }
-
-    &--commit {
-      font-family: var(--font-mono, monospace);
-      font-size: 11px;
-      padding: 1px 6px;
-      border-radius: 4px;
-      background: rgba(112, 47, 237, 0.07);
-      border: 1px solid rgba(112, 47, 237, 0.16);
-
-      &:hover {
-        background: rgba(112, 47, 237, 0.12);
-        text-decoration: none;
-      }
-    }
-  }
-
-  .process-commit-plain {
-    font-family: var(--font-mono, monospace);
-    font-size: 11px;
-    color: var(--gpt-text-secondary);
   }
 
   .sampling-pill {

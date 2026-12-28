@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import axios from 'axios'
 import { isUnsupportedSqlError } from '@/api/insight'
 import { MODULE_SPECS } from '../spec/modules'
-import { buildGreptimeCommitUrl, buildGreptimeReleaseUrl, formatShortCommit } from '../spec/github-links'
+import { buildGreptimeReleaseUrl } from '../spec/github-links'
 import { buildInsightSnapshot, createEmptyTelemetry } from './snapshot-builder'
 import {
   BASELINE_MAX_AGE_MS,
@@ -602,8 +602,8 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
   })
 })
 
-describe('GitHub version tag & commit link helpers', () => {
-  it('builds valid GreptimeDB release tag and commit URLs while rejecting non-release or invalid inputs', () => {
+describe('GitHub version tag link helper', () => {
+  it('builds valid GreptimeDB release tag URLs while rejecting non-release or invalid inputs', () => {
     expect(buildGreptimeReleaseUrl('1.4.0-beta.3')).toBe(
       'https://github.com/GreptimeTeam/greptimedb/releases/tag/v1.4.0-beta.3'
     )
@@ -613,14 +613,6 @@ describe('GitHub version tag & commit link helpers', () => {
     )
     expect(buildGreptimeReleaseUrl('1.4.0-nightly.20260101')).toBeNull()
     expect(buildGreptimeReleaseUrl('unknown')).toBeNull()
-
-    expect(buildGreptimeCommitUrl('8a0ec22')).toBe('https://github.com/GreptimeTeam/greptimedb/commit/8a0ec22')
-    expect(buildGreptimeCommitUrl('8a0ec22638ffac12759cdc000913309753d9811f-dirty')).toBe(
-      'https://github.com/GreptimeTeam/greptimedb/commit/8a0ec22638ffac12759cdc000913309753d9811f'
-    )
-    expect(formatShortCommit('8a0ec22638ffac12759cdc000913309753d9811f')).toBe('8a0ec22')
-    expect(buildGreptimeCommitUrl('unknown')).toBeNull()
-    expect(buildGreptimeCommitUrl('')).toBeNull()
   })
 })
 
