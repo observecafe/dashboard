@@ -300,7 +300,7 @@ export function buildInsightSnapshot(params: {
   const fdPct = t.openFds !== null && t.maxFds && t.maxFds > 0 ? Math.min(100, (t.openFds / t.maxFds) * 100) : null
   const fdLvl = getLevelHigherWorse(fdPct)
   if (fdLvl >= 3) {
-    pushAlert(fdLvl, 'process-header', 'host_resources', `Open FDs ${formatPercent(fdPct, 0)}`)
+    pushAlert(fdLvl, 'process-fds', 'process_fds', `Open FDs ${formatPercent(fdPct, 0)}`)
   }
 
   const thrLvl = getLevelHigherBetter(threadsIdlePct, { low: 60, normal: 35, warn: 20, high: 10 })
@@ -383,6 +383,76 @@ export function buildInsightSnapshot(params: {
     })
   })
   details.host_resources = hostRows
+
+  // Dedicated Memory sub-module drawer (Cgroups / RSS / Page Cache est. / VSZ)
+  const pageCacheEstBytes =
+    t.cgroupsMemBytes !== null && rssBytes !== null && t.cgroupsMemBytes > rssBytes
+      ? t.cgroupsMemBytes - rssBytes
+      : null
+  const memRows: DetailMetricRow[] = [
+    {
+      label: t.cgroupsMemBytes !== null ? 'Container / Total Memory' : 'Process Memory',
+      value: memTotalBytes
+        ? `${formatBytes(memUsedBytes)} / ${formatBytes(memTotalBytes)} (${formatPercent(memPct, 1)})`
+        : formatBytes(memUsedBytes),
+      level: getLevelHigherWorse(memPct),
+    },
+  ]
+  if (rssBytes !== null) {
+    memRows.push({ label: 'Process RSS (Physical)', value: formatBytes(rssBytes) })
+  }
+  if (pageCacheEstBytes !== null) {
+    memRows.push({ label: 'OS Page Cache (Est. Cgroups − RSS)', value: formatBytes(pageCacheEstBytes) })
+  }
+  if (t.processVirtualMemBytes !== null) {
+    memRows.push({ label: 'Virtual Memory (VSZ)', value: formatBytes(t.processVirtualMemBytes) })
+  }
+  if (memTotalBytes !== null) {
+    memRows.push({ label: 'Memory Limit', value: formatBytes(memTotalBytes) })
+  }
+  if (t.jemallocAllocatedBytes !== null || t.jemallocResidentBytes !== null) {
+    memRows.push({
+      label: 'jemalloc Allocated / Resident',
+      value: `${formatBytes(t.jemallocAllocatedBytes)} / ${formatBytes(t.jemallocResidentBytes)}`,
+    })
+  }
+  details.process_memory = memRows
+
+  // Dedicated Rust Heap (jemalloc) sub-module drawer
+  const heapRows: DetailMetricRow[] = [
+    { label: 'jemalloc Allocated (Live Objects)', value: formatBytes(t.jemallocAllocatedBytes) },
+    { label: 'jemalloc Active (Pages in Use)', value: formatBytes(t.jemallocActiveBytes) },
+    { label: 'jemalloc Resident (RSS Pages)', value: formatBytes(t.jemallocResidentBytes) },
+  ]
+  if (t.jemallocMappedBytes !== null) {
+    heapRows.push({ label: 'jemalloc Mapped', value: formatBytes(t.jemallocMappedBytes) })
+  }
+  if (t.jemallocRetainedBytes !== null) {
+    heapRows.push({ label: 'jemalloc Retained (Virtual)', value: formatBytes(t.jemallocRetainedBytes) })
+  }
+  if (t.jemallocMetadataBytes !== null) {
+    heapRows.push({ label: 'jemalloc Metadata', value: formatBytes(t.jemallocMetadataBytes) })
+  }
+  if (jemallocFragRatio !== null) {
+    heapRows.push({ label: 'Resident / Allocated Ratio', value: `${jemallocFragRatio.toFixed(1)}x` })
+  }
+  if (rssBytes !== null) {
+    heapRows.push({ label: 'Process RSS (Reference)', value: formatBytes(rssBytes) })
+  }
+  details.process_heap = heapRows
+
+  // Dedicated Open FDs sub-module drawer
+  const fdRows: DetailMetricRow[] = [
+    { label: 'Open File Descriptors', value: formatCompactNumber(t.openFds), level: fdLvl },
+    { label: 'Max FDs Limit (ulimit)', value: formatCompactNumber(t.maxFds) },
+    { label: 'FD Utilization', value: formatPercent(fdPct, 2), level: fdLvl },
+    {
+      label: 'Active Wire Connections (MySQL / PG)',
+      value: `${t.mysqlConns ?? '—'} / ${t.pgConns ?? '—'}`,
+    },
+    { label: 'Total SST Files (region_statistics)', value: formatCompactNumber(info.sstNum) },
+  ]
+  details.process_fds = fdRows
 
   const isLiveMetrics = activeSource === 'metrics' && !isSamplingRates
   const zeroIfLive = (v: number | null): number | null => {

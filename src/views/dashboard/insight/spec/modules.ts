@@ -21,16 +21,60 @@ export interface ModuleSpec {
 export const MODULE_SPECS: Record<string, ModuleSpec> = {
   host_resources: {
     id: 'host_resources',
-    title: 'Process Resources',
-    titleZh: '进程资源 (CPU / 内存 / 线程)',
+    title: 'Process CPU & Overview',
+    titleZh: '进程 CPU 与概览',
     crate: 'information_schema.cluster_info & src/common/runtime/src/metrics.rs',
-    desc: 'Host and process resource consumption shared by embedded Frontend, Datanode, and Flownode in standalone mode.',
-    descZh: 'Standalone 单进程内嵌 Frontend、Datanode 与 Flownode 共享的 CPU、内存与 Tokio 线程池水位。',
+    desc: 'Standalone process CPU utilization against quota, uptime, host identity, and high-level resource summary.',
+    descZh: 'Standalone 单进程 CPU 利用率、核数配额、运行时间与基础资源概览。',
     promql: 'sum(rate(process_cpu_seconds_total[1m])) * 100',
     trendMetric: {
       label: 'Process CPU Usage',
       labelZh: '进程 CPU 使用率',
       unit: '%',
+    },
+  },
+  process_memory: {
+    id: 'process_memory',
+    title: 'Process Memory',
+    titleZh: '进程内存 (Cgroups / RSS / VSZ)',
+    crate: 'greptime_cgroups_memory_usage_bytes & process_resident_memory_bytes',
+    desc: 'Container cgroups total memory (RSS + OS Page Cache) compared against resident set size (RSS), virtual memory (VSZ), and memory limit.',
+    descZh:
+      '区分容器 Cgroups 总内存（含 OS Page Cache）、进程物理常驻内存（RSS）与虚拟内存（VSZ），辅助定位 OOM 归因。',
+    promql: 'greptime_cgroups_memory_usage_bytes\nprocess_resident_memory_bytes',
+    trendMetric: {
+      label: 'Container / Total Memory',
+      labelZh: '容器 / 进程总内存',
+      unit: 'B',
+    },
+  },
+  process_heap: {
+    id: 'process_heap',
+    title: 'Rust Heap (jemalloc)',
+    titleZh: 'Rust 堆内存 (jemalloc)',
+    crate: 'sys_jemalloc_*',
+    desc: 'jemalloc allocator breakdown showing live allocated objects vs active, resident, mapped, retained pages, and allocator metadata.',
+    descZh:
+      '展示 jemalloc 实际存活堆对象（Allocated）与驻留页（Resident）、保留页（Retained）及元数据占比，区分真实堆增长与内存碎片。',
+    promql: 'sys_jemalloc_allocated\nsys_jemalloc_resident',
+    trendMetric: {
+      label: 'jemalloc Allocated Heap',
+      labelZh: 'jemalloc 实时存活堆内存',
+      unit: 'B',
+    },
+  },
+  process_fds: {
+    id: 'process_fds',
+    title: 'Open File Descriptors',
+    titleZh: '进程文件描述符 (Open FDs)',
+    crate: 'process_open_fds & process_max_fds',
+    desc: 'Currently open sockets, WAL logs, and SST/index file descriptors against the process soft/hard ulimit.',
+    descZh: '监控进程当前打开的网络连接、WAL 与 SST/索引文件句柄总数及占 ulimit 上限比例，预防 EMFILE 耗尽。',
+    promql: 'process_open_fds / process_max_fds',
+    trendMetric: {
+      label: 'Open File Descriptors',
+      labelZh: '已打开文件句柄数',
+      unit: 'fds',
     },
   },
   ingress: {

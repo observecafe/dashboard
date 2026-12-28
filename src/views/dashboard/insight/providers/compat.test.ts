@@ -615,6 +615,21 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
     expect(provider.getModuleTrend('host_resources').map((p) => p.value)).toEqual([30])
     expect(provider.getModuleTrend('F2').map((p) => p.value)).toEqual([1])
     expect(provider.getModuleTrend('storage').map((p) => p.value)).toEqual([2_500_000])
+    // Verify dedicated PROCESS sub-module Live Trends are recorded independently
+    const p2 = new DirectMetricsProvider()
+    p2.attachHost('http://localhost:4001')
+    vi.spyOn(axios, 'get').mockResolvedValueOnce(
+      [
+        'greptime_cgroups_memory_usage_bytes 4294967296',
+        'sys_jemalloc_allocated 536870912',
+        'process_open_fds 48',
+      ].join('\n') as any
+    )
+    nowSpy.mockReturnValue(baseMs + 20_000)
+    await p2.sample()
+    expect(p2.getModuleTrend('process_memory').map((p) => p.value)).toEqual([4294967296])
+    expect(p2.getModuleTrend('process_heap').map((p) => p.value)).toEqual([536870912])
+    expect(p2.getModuleTrend('process_fds').map((p) => p.value)).toEqual([48])
   })
 })
 

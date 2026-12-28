@@ -180,6 +180,9 @@ function extractTelemetryTrendValues(t: TelemetryMetrics): Record<string, number
 
   return {
     host_resources: t.processCpuPct,
+    process_memory: t.cgroupsMemBytes ?? t.processMemBytes,
+    process_heap: t.jemallocAllocatedBytes,
+    process_fds: t.openFds,
     ingress: totalWriteRows,
     F1: sumDefinedValues(t.httpQps, t.grpcQps, t.mysqlQps, t.pgQps),
     F2: t.processListGauge,
@@ -351,6 +354,9 @@ export class DirectMetricsProvider {
   enrichTrendsFromSnapshot(snapshot: InsightSnapshot): void {
     const ts = this.lastSampleTs || Date.now()
     this.upsertTrendPoint('host_resources', snapshot.process.cpuPct, ts)
+    this.upsertTrendPoint('process_memory', snapshot.process.memUsedBytes, ts)
+    this.upsertTrendPoint('process_heap', snapshot.process.jemallocAllocatedBytes, ts)
+    this.upsertTrendPoint('process_fds', snapshot.process.openFds, ts)
     this.upsertTrendPoint('F2', snapshot.frontend.f2.activeQueries, ts)
     this.upsertTrendPoint('D2', snapshot.datanode.d2.mitoRegions, ts)
     this.upsertTrendPoint('storage', snapshot.storage.totalDiskBytes, ts)

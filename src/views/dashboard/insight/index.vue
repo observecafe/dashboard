@@ -195,7 +195,7 @@
                 />
               </div>
 
-              <div class="res-bar-box res-clickable" @click="openModuleDrawer('host_resources')">
+              <div class="res-bar-box res-clickable" @click="openModuleDrawer('process_memory')">
                 <div class="res-bar-head tabular">
                   <span class="res-label">{{ $t('insight.process.memory') }}</span>
                   <span class="res-val">
@@ -232,7 +232,7 @@
                   snapshot.process.jemallocAllocatedBytes !== null || snapshot.process.jemallocResidentBytes !== null
                 "
                 class="res-bar-box res-bar-box--heap res-clickable"
-                @click="openModuleDrawer('host_resources')"
+                @click="openModuleDrawer('process_heap')"
               >
                 <div class="res-bar-head tabular">
                   <span class="res-label">{{ $t('insight.process.heap') }}</span>
@@ -249,8 +249,9 @@
 
               <div
                 v-if="snapshot.process.openFds !== null"
+                id="process-fds"
                 class="res-bar-box res-bar-box--fd res-clickable"
-                @click="openModuleDrawer('host_resources')"
+                @click="openModuleDrawer('process_fds')"
               >
                 <div class="res-bar-head tabular">
                   <span class="res-label">{{ $t('insight.process.openFds') }}</span>
@@ -517,7 +518,10 @@
     const s = snapshot.value
     if (!id || !s) return null
     const map: Record<string, WatermarkLevel> = {
-      host_resources: Math.max(cpuLevel.value, memLevel.value, fdLevel.value) as WatermarkLevel,
+      host_resources: cpuLevel.value,
+      process_memory: memLevel.value,
+      process_heap: (s.process.jemallocAllocatedBytes ?? 0) > 0 ? 2 : 0,
+      process_fds: fdLevel.value,
       ingress: s.ingress.level,
       F1: s.frontend.f1.level,
       F2: s.frontend.f2.level,
