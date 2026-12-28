@@ -124,7 +124,7 @@ export default {
   'insight.card.d13': 'D13 Access Layer · OpenDAL',
   'insight.card.fl1': 'FL1 ダーティウィンドウ',
   'insight.card.fl2': 'FL2 バッチクエリ平均',
-  'insight.card.fl3': 'FL3 スループット・エラー',
+  'insight.card.fl3': 'FL3 スループット',
   'insight.lbl.reqMem': 'Req メモリ',
   'insight.lbl.rejected': '拒否',
   'insight.lbl.activeQueries': '実行中クエリ',

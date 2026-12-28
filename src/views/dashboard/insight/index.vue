@@ -219,11 +219,19 @@
               <FlowPipe :pipe="snapshot.pipes.p2QueryIn" :sub-label="$t('insight.pipe.read')" />
             </div>
 
-            <FrontendContainer
-              :data="snapshot.frontend"
-              :flashing-card-id="flashingCardId"
-              @select="openModuleDrawer"
-            />
+            <div class="fe-flow-col">
+              <FrontendContainer
+                class="fe-flow-col__fe"
+                :data="snapshot.frontend"
+                :flashing-card-id="flashingCardId"
+                @select="openModuleDrawer"
+              />
+              <FlownodeBar
+                :data="snapshot.flownode"
+                :mirror-rate="snapshot.frontend.f5.flowMirrorRate"
+                @select="openModuleDrawer"
+              />
+            </div>
 
             <!-- Pipe Bridge 2: Frontend <-> Datanode -->
             <div class="pipe-col">
@@ -244,17 +252,6 @@
             </div>
 
             <StoragePanel :data="snapshot.storage" @select="openModuleDrawer" />
-          </div>
-
-          <!-- ==================== AUXILIARY PLANE: EMBEDDED FLOWNODE ==================== -->
-          <div class="aux-grid">
-            <div class="aux-grid__flow">
-              <FlownodeBar
-                :data="snapshot.flownode"
-                :mirror-rate="snapshot.frontend.f5.flowMirrorRate"
-                @select="openModuleDrawer"
-              />
-            </div>
           </div>
         </div>
       </div>
@@ -688,7 +685,7 @@
   }
 
   .insight-scaler {
-    min-width: 1180px;
+    min-width: 1210px;
     max-width: 1720px;
     margin: 0 auto;
     transform-origin: top left;
@@ -700,10 +697,10 @@
     border: 1px solid rgba(71, 52, 96, 0.14);
     border-radius: 10px;
     box-shadow: 0 2px 10px rgba(71, 52, 96, 0.05);
-    padding: 12px;
+    padding: 10px 12px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
   }
 
   .process-header {
@@ -712,7 +709,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding-bottom: 10px;
+    padding-bottom: 8px;
     border-bottom: 1px solid rgba(71, 52, 96, 0.09);
   }
 
@@ -785,10 +782,10 @@
   }
 
   .res-bar-box {
-    width: 176px;
+    width: 228px;
 
     &--sm {
-      width: 152px;
+      width: 172px;
     }
   }
 
@@ -797,11 +794,12 @@
     justify-content: space-between;
     font-size: 11px;
     margin-bottom: 4px;
-    gap: 6px;
+    gap: 8px;
   }
 
   .res-label {
     color: var(--gpt-text-secondary, #8b7ba8);
+    white-space: nowrap;
   }
 
   .res-val {
@@ -867,24 +865,25 @@
   .data-plane-grid {
     display: grid;
     align-items: stretch;
-    grid-template-columns: 148px 42px minmax(334px, 1fr) 44px minmax(394px, 1.2fr) 42px 164px;
+    grid-template-columns: 164px 32px minmax(334px, 1fr) 34px minmax(436px, 1.32fr) 32px 176px;
+  }
+
+  .fe-flow-col {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .fe-flow-col__fe {
+    flex: 1;
   }
 
   .pipe-col {
     display: flex;
     flex-direction: column;
     justify-content: space-around;
-    padding: 52px 0;
-  }
-
-  .aux-grid {
-    display: grid;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    gap: 12px;
-  }
-
-  .aux-grid__flow {
-    grid-column: span 7 / span 7;
+    padding: 48px 0 96px;
   }
 
   .insight-footer {

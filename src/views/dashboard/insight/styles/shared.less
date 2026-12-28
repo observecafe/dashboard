@@ -71,38 +71,16 @@
 }
 
 .role-body {
-  padding: 9px;
+  padding: 8px;
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   background: rgba(250, 250, 250, 0.45);
 
   &--stack {
-    justify-content: space-between;
+    gap: 7px;
   }
-}
-
-.grid-12 {
-  display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.col-3 {
-  grid-column: span 3 / span 3;
-}
-.col-4 {
-  grid-column: span 4 / span 4;
-}
-.col-5 {
-  grid-column: span 5 / span 5;
-}
-.col-6 {
-  grid-column: span 6 / span 6;
-}
-.col-7 {
-  grid-column: span 7 / span 7;
 }
 
 .lane {
@@ -150,8 +128,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  margin-bottom: 5px;
+  gap: 4px;
+  margin-bottom: 4px;
+  min-width: 0;
 }
 
 .card-col-between {
@@ -161,26 +140,35 @@
 }
 
 .card-title {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--gpt-main-dark, #473460);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .title-sub {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 500;
   color: var(--gpt-text-secondary, #8b7ba8);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .card-label {
   font-size: 11px;
-  color: var(--gpt-text-secondary, #8b7ba8);
+  font-weight: 600;
+  color: var(--gpt-brand-700, #5a4a70);
+  white-space: nowrap;
 }
 
 .card-metric {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .tag-write {

@@ -124,7 +124,7 @@ export default {
   'insight.card.d13': 'D13 Access Layer · OpenDAL',
   'insight.card.fl1': 'FL1 脏窗口接入',
   'insight.card.fl2': 'FL2 批处理查询耗时',
-  'insight.card.fl3': 'FL3 吞吐与错误',
+  'insight.card.fl3': 'FL3 吞吐',
   'insight.lbl.reqMem': '请求内存',
   'insight.lbl.rejected': '内存拒绝',
   'insight.lbl.activeQueries': '运行中查询',

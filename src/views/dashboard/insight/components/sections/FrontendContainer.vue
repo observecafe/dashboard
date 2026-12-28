@@ -13,12 +13,11 @@
       </div>
     </div>
 
-    <div class="role-body">
+    <div class="role-body fe-body">
       <!-- Entry Row: F1 Protocol + F2 Admission -->
-      <div class="grid-12">
+      <div class="fe-row fe-row--entry">
         <SubModuleCard
           card-id="card-F1"
-          class="col-7"
           :level="data.f1.level"
           :flashing="flashingCardId === 'card-F1'"
           @select="$emit('select', 'F1')"
@@ -44,7 +43,7 @@
 
         <SubModuleCard
           card-id="card-F2"
-          class="col-5 card-col-between"
+          class="card-col-between"
           :level="data.f2.level"
           :flashing="flashingCardId === 'card-F2'"
           @select="$emit('select', 'F2')"
@@ -101,8 +100,8 @@
           <span class="lane__title lane__title--write">▸ {{ $t('insight.lane.write') }}</span>
           <span class="lane__hint">{{ $t('insight.lbl.feWriteHint') }}</span>
         </div>
-        <div class="grid-12">
-          <div class="col-6 stack-md">
+        <div class="fe-row fe-row--write">
+          <div class="stack-md">
             <SubModuleCard
               card-id="card-F3"
               :level="data.f3.level"
@@ -157,7 +156,7 @@
 
           <SubModuleCard
             card-id="card-F5"
-            class="col-6 card-col-between"
+            class="card-col-between"
             :level="data.f5.level"
             :flashing="flashingCardId === 'card-F5'"
             @select="$emit('select', 'F5')"
@@ -194,10 +193,9 @@
           <span class="lane__title lane__title--read">◂ {{ $t('insight.lane.read') }}</span>
           <span class="lane__hint">{{ $t('insight.lbl.feReadHint') }}</span>
         </div>
-        <div class="grid-12">
+        <div class="fe-row fe-row--read">
           <SubModuleCard
             card-id="card-F6"
-            class="col-7"
             :level="data.f6.level"
             :flashing="flashingCardId === 'card-F6'"
             @select="$emit('select', 'F6')"
@@ -227,7 +225,7 @@
 
           <SubModuleCard
             card-id="card-F7"
-            class="col-5 card-col-between"
+            class="card-col-between"
             :level="data.f7.level"
             :flashing="flashingCardId === 'card-F7'"
             @select="$emit('select', 'F7')"
@@ -331,6 +329,27 @@
 
 <style scoped lang="less">
   @import '../../styles/shared.less';
+
+  .fe-body {
+    justify-content: space-between;
+  }
+
+  .fe-row {
+    display: grid;
+    gap: 8px;
+
+    &--entry {
+      grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr);
+    }
+
+    &--write {
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    }
+
+    &--read {
+      grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+    }
+  }
 
   .proto-grid {
     display: grid;

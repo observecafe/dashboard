@@ -17,57 +17,66 @@
 
     <div class="role-body role-body--stack">
       <!-- Data Composition Cylinders (Elastic share by default; Watermark bar if soft quota set) -->
-      <SubModuleCard card-id="card-storage-sst" :level="data.quotaLevel" @select="$emit('select', 'storage')">
-        <div class="card-head">
-          <span class="card-title">{{ $t('insight.storage.composition') }}</span>
-          <span class="title-sub">
-            {{
-              data.quotaBytes
-                ? $t('insight.storage.quota')
-                : isObjectStore
-                ? $t('insight.storage.elastic')
-                : $t('insight.storage.shareHint')
-            }}
-          </span>
-        </div>
-
-        <div v-if="data.quotaBytes" class="quota-box tabular">
-          <div class="kv-row" style="margin-bottom: 2px">
-            <span class="kv-k">{{ formatBytes(data.totalDiskBytes) }} / {{ formatBytes(data.quotaBytes) }}</span>
-            <span class="kv-v kv-v--bold" :style="{ color: WATERMARK_STYLES[data.quotaLevel].text }">
-              {{ data.quotaPct !== null ? `${data.quotaPct.toFixed(1)}%` : '—' }}
+      <SubModuleCard
+        card-id="card-storage-sst"
+        class="storage-card storage-card--comp"
+        :level="data.quotaLevel"
+        @select="$emit('select', 'storage')"
+      >
+        <div>
+          <div class="card-head">
+            <span class="card-title">{{ $t('insight.storage.composition') }}</span>
+            <span class="title-sub">
+              {{
+                data.quotaBytes
+                  ? $t('insight.storage.quota')
+                  : isObjectStore
+                  ? $t('insight.storage.elastic')
+                  : $t('insight.storage.shareHint')
+              }}
             </span>
           </div>
-          <WatermarkBar :percent="data.quotaPct" :level="data.quotaLevel" :height="5" />
+
+          <div v-if="data.quotaBytes" class="quota-box tabular">
+            <div class="kv-row" style="margin-bottom: 2px">
+              <span class="kv-k">{{ formatBytes(data.totalDiskBytes) }} / {{ formatBytes(data.quotaBytes) }}</span>
+              <span class="kv-v kv-v--bold" :style="{ color: WATERMARK_STYLES[data.quotaLevel].text }">
+                {{ data.quotaPct !== null ? `${data.quotaPct.toFixed(1)}%` : '—' }}
+              </span>
+            </div>
+            <WatermarkBar :percent="data.quotaPct" :level="data.quotaLevel" :height="5" />
+          </div>
         </div>
 
-        <div class="cyl-row">
-          <StorageCylinder :percent="data.sstSharePct" mode="purple" :width="38" :height="54" />
-          <div class="cyl-info tabular">
-            <div class="cyl-title">Parquet SST</div>
-            <div class="cyl-primary">
-              {{ formatBytes(data.sstBytes) }}
-              <span v-if="data.sstSharePct !== null">({{ data.sstSharePct.toFixed(0) }}%)</span>
+        <div class="cyl-group">
+          <div class="cyl-row">
+            <StorageCylinder :percent="data.sstSharePct" mode="purple" :width="40" :height="62" />
+            <div class="cyl-info tabular">
+              <div class="cyl-title">Parquet SST</div>
+              <div class="cyl-primary">
+                {{ formatBytes(data.sstBytes) }}
+                <span v-if="data.sstSharePct !== null">({{ data.sstSharePct.toFixed(0) }}%)</span>
+              </div>
+              <div class="cyl-sub">{{ $t('insight.storage.sstFiles') }}: {{ formatCompactNumber(data.sstNum) }}</div>
+              <div v-if="data.l0SstFiles !== null || data.l1SstFiles !== null" class="cyl-sub">
+                L0 {{ formatCompactNumber(data.l0SstFiles ?? 0) }} · L1 {{ formatCompactNumber(data.l1SstFiles ?? 0) }}
+              </div>
             </div>
-            <div class="cyl-sub">{{ $t('insight.storage.sstFiles') }}: {{ formatCompactNumber(data.sstNum) }}</div>
-            <div v-if="data.l0SstFiles !== null || data.l1SstFiles !== null" class="cyl-sub">
-              L0 {{ formatCompactNumber(data.l0SstFiles ?? 0) }} · L1 {{ formatCompactNumber(data.l1SstFiles ?? 0) }}
+          </div>
+
+          <div class="cyl-row cyl-row--divider">
+            <StorageCylinder :percent="data.indexSharePct" mode="purple" :width="40" :height="50" />
+            <div class="cyl-info tabular">
+              <div class="cyl-title">{{ $t('insight.lbl.indexStorage') }}</div>
+              <div class="cyl-primary">
+                {{ formatBytes(data.indexBytes) }}
+                <span v-if="data.indexSharePct !== null">({{ data.indexSharePct.toFixed(0) }}%)</span>
+              </div>
             </div>
           </div>
         </div>
 
-        <div class="cyl-row cyl-row--divider">
-          <StorageCylinder :percent="data.indexSharePct" mode="purple" :width="38" :height="44" />
-          <div class="cyl-info tabular">
-            <div class="cyl-title">{{ $t('insight.lbl.indexStorage') }}</div>
-            <div class="cyl-primary">
-              {{ formatBytes(data.indexBytes) }}
-              <span v-if="data.indexSharePct !== null">({{ data.indexSharePct.toFixed(0) }}%)</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="stack-xs kv-row--divider tabular" style="margin-top: 6px">
+        <div class="stack-xs kv-row--divider tabular">
           <div class="kv-row">
             <span class="kv-k">Manifest</span>
             <span class="kv-v">{{ formatBytes(data.manifestBytes) }}</span>
@@ -80,7 +89,12 @@
       </SubModuleCard>
 
       <!-- Local Write Cache Cylinder (Bounded -> Green/Yellow/Orange/Red Watermark) -->
-      <SubModuleCard card-id="card-storage-wcache" :level="data.writeCacheLevel" @select="$emit('select', 'D11')">
+      <SubModuleCard
+        card-id="card-storage-wcache"
+        class="storage-card storage-card--cache"
+        :level="data.writeCacheLevel"
+        @select="$emit('select', 'D11')"
+      >
         <div class="card-head">
           <span class="card-title">{{ $t('insight.storage.localWriteCache') }}</span>
           <span
@@ -96,13 +110,13 @@
             }}
           </span>
         </div>
-        <div class="cyl-row">
+        <div class="cyl-row cyl-row--center">
           <StorageCylinder
             :percent="data.writeCachePct ?? (data.writeCacheBytes && data.writeCacheBytes > 0 ? 22 : null)"
             :mode="data.writeCachePct !== null ? 'watermark' : 'purple'"
             :level="data.writeCacheLevel"
-            :width="38"
-            :height="54"
+            :width="40"
+            :height="60"
           />
           <div class="cyl-info tabular">
             <div class="cyl-title">
@@ -172,6 +186,27 @@
     color: var(--gpt-main-purple, #702fed);
   }
 
+  .storage-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 8px;
+
+    &--comp {
+      flex: 1.85;
+    }
+
+    &--cache {
+      flex: 1;
+    }
+  }
+
+  .cyl-group {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
   .cyl-row {
     display: flex;
     align-items: center;
@@ -180,8 +215,11 @@
 
     &--divider {
       border-top: 1px solid rgba(71, 52, 96, 0.08);
-      padding-top: 8px;
-      margin-top: 4px;
+      padding-top: 10px;
+    }
+
+    &--center {
+      flex: 1;
     }
   }
 
@@ -193,12 +231,14 @@
   .cyl-title {
     font-weight: 700;
     color: var(--gpt-main-dark, #473460);
+    white-space: nowrap;
   }
 
   .cyl-primary {
     font-weight: 700;
     color: var(--gpt-main-purple, #702fed);
-    margin-top: 1px;
+    margin-top: 2px;
+    white-space: nowrap;
   }
 
   .cyl-sub {

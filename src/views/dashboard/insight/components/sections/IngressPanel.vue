@@ -5,16 +5,22 @@
       <span class="health-dot" :style="{ background: WATERMARK_STYLES[data.level].bar }" />
     </div>
     <div class="role-body role-body--stack">
-      <SubModuleCard card-id="card-ingress-write" @select="$emit('select', 'ingress')">
-        <div class="card-top">
-          <span class="card-label">{{ $t('insight.ingress.totalWrite') }}</span>
-          <span class="tag-write">WRITE</span>
+      <SubModuleCard
+        card-id="card-ingress-write"
+        class="ingress-card ingress-card--write"
+        @select="$emit('select', 'ingress')"
+      >
+        <div>
+          <div class="card-top">
+            <span class="card-label">{{ $t('insight.ingress.totalWrite') }}</span>
+            <span class="tag-write">WRITE</span>
+          </div>
+          <div class="hero-num tabular">
+            {{ isSampling ? '...' : formatCompactNumber(data.totalWriteRows) }}
+            <span class="hero-unit">rows/s</span>
+          </div>
         </div>
-        <div class="hero-num tabular">
-          {{ isSampling ? '...' : formatCompactNumber(data.totalWriteRows) }}
-          <span class="hero-unit">rows/s</span>
-        </div>
-        <div class="kv-list tabular">
+        <div class="kv-list ingress-kv-list tabular">
           <div class="kv-row">
             <span class="kv-k">Prom RW</span>
             <span class="kv-v">{{ formatRate(data.prwSamples) }}</span>
@@ -34,16 +40,22 @@
         </div>
       </SubModuleCard>
 
-      <SubModuleCard card-id="card-ingress-read" @select="$emit('select', 'ingress')">
-        <div class="card-top">
-          <span class="card-label">{{ $t('insight.ingress.totalRead') }}</span>
-          <span class="tag-read">READ</span>
+      <SubModuleCard
+        card-id="card-ingress-read"
+        class="ingress-card ingress-card--read"
+        @select="$emit('select', 'ingress')"
+      >
+        <div>
+          <div class="card-top">
+            <span class="card-label">{{ $t('insight.ingress.totalRead') }}</span>
+            <span class="tag-read">READ</span>
+          </div>
+          <div class="hero-num tabular">
+            {{ isSampling ? '...' : formatCompactNumber(data.totalReadQps) }}
+            <span class="hero-unit">req/s</span>
+          </div>
         </div>
-        <div class="hero-num tabular">
-          {{ isSampling ? '...' : formatCompactNumber(data.totalReadQps) }}
-          <span class="hero-unit">req/s</span>
-        </div>
-        <div class="kv-row tabular" style="margin-top: 6px">
+        <div class="kv-row kv-row--divider tabular">
           <span class="kv-k">{{ $t('insight.ingress.queryP99') }}</span>
           <span class="kv-v kv-v--bold" :style="{ color: WATERMARK_STYLES[p99Level].text }">
             {{ formatDurationMs(data.queryP99Ms) }}
@@ -53,6 +65,7 @@
 
       <SubModuleCard
         card-id="card-ingress-err"
+        class="ingress-card ingress-card--err"
         :level="data.errorLevel"
         :flashing="flashingCardId === 'card-ingress-err'"
         @select="$emit('select', 'F1')"
@@ -63,9 +76,16 @@
             {{ formatRate(data.userErrorRate) }}
           </span>
         </div>
-        <div class="kv-row kv-row--divider tabular">
+        <div class="stack-xs kv-row--divider tabular">
           <span class="kv-k">{{ $t('insight.ingress.connections') }}</span>
-          <span class="kv-v">MySQL {{ data.mysqlConns ?? '—' }} · PG {{ data.pgConns ?? '—' }}</span>
+          <div class="kv-row">
+            <span class="kv-k">MySQL</span>
+            <span class="kv-v">{{ data.mysqlConns ?? '—' }}</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">PG</span>
+            <span class="kv-v">{{ data.pgConns ?? '—' }}</span>
+          </div>
         </div>
       </SubModuleCard>
     </div>
@@ -101,4 +121,30 @@
 
 <style scoped lang="less">
   @import '../../styles/shared.less';
+
+  .ingress-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 12px;
+
+    &--write {
+      flex: 1.55;
+    }
+
+    &--read {
+      flex: 0.95;
+    }
+
+    &--err {
+      flex: 0.9;
+    }
+  }
+
+  .ingress-kv-list {
+    margin-top: 0;
+    padding-top: 8px;
+    border-top: 1px solid rgba(71, 52, 96, 0.08);
+    gap: 6px;
+  }
 </style>

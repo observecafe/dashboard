@@ -39,9 +39,15 @@
 
   const displayLabels = computed(() => {
     if (props.segments.length >= 2) {
-      return props.segments.slice(0, 6).map((s) => s.label)
+      // Keep dominant stages (>= 10% share, capped at 4) so narrow cards never jam 6 micro-truncated labels
+      const dominant = props.segments.filter((s) => s.avgMs / totalSum.value >= 0.1).map((s) => s.label)
+      if (dominant.length >= 2) return dominant.slice(0, 4)
+      return [...props.segments]
+        .sort((a, b) => b.avgMs - a.avgMs)
+        .slice(0, 3)
+        .map((s) => s.label)
     }
-    return props.fallbackLabels
+    return props.fallbackLabels.slice(0, 4)
   })
 
   function sharePct(val: number): string {

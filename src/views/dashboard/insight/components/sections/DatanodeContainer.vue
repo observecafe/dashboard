@@ -18,10 +18,9 @@
 
     <div class="role-body">
       <!-- Entry & Dispatch Row: D1 + D2 + D3 -->
-      <div class="grid-12">
+      <div class="dn-row dn-row--entry">
         <SubModuleCard
           card-id="card-D1"
-          class="col-4"
           :level="data.d1.level"
           :flashing="flashingCardId === 'card-D1'"
           @select="$emit('select', 'D1')"
@@ -56,7 +55,6 @@
 
         <SubModuleCard
           card-id="card-D2"
-          class="col-3"
           :level="data.d2.level"
           :flashing="flashingCardId === 'card-D2'"
           @select="$emit('select', 'D2')"
@@ -82,7 +80,6 @@
 
         <SubModuleCard
           card-id="card-D3"
-          class="col-5"
           :level="data.d3.level"
           :flashing="flashingCardId === 'card-D3'"
           @select="$emit('select', 'D3')"
@@ -118,10 +115,9 @@
           <span class="lane__title lane__title--write">▸ {{ $t('insight.lane.write') }}</span>
           <span class="lane__hint">{{ $t('insight.lbl.dnWriteHint') }}</span>
         </div>
-        <div class="grid-12">
+        <div class="dn-row dn-row--write">
           <SubModuleCard
             card-id="card-D4"
-            class="col-5"
             :level="data.d4.level"
             :flashing="flashingCardId === 'card-D4'"
             @select="$emit('select', 'D4')"
@@ -147,7 +143,7 @@
 
           <SubModuleCard
             card-id="card-D5"
-            class="col-3 card-col-between"
+            class="card-col-between"
             :level="data.d5.level"
             :flashing="flashingCardId === 'card-D5'"
             @select="$emit('select', 'D5')"
@@ -159,13 +155,13 @@
             <div class="mid-num tabular">{{ formatBytesPerSec(data.d5.writeBytesRate) }}</div>
             <div class="stack-xs tabular">
               <div class="kv-row">
-                <span class="kv-k">sync P99</span>
+                <span class="kv-k kv-k--nowrap">sync P99</span>
                 <span class="kv-v kv-v--bold" :style="{ color: WATERMARK_STYLES[data.d5.level].text }">
                   {{ formatDurationMs(data.d5.syncP99Ms) }}
                 </span>
               </div>
               <div v-if="data.d5.unpersistedBytes !== null || data.d5.logFileCount !== null" class="kv-row">
-                <span class="kv-k">{{
+                <span class="kv-k kv-k--nowrap">{{
                   data.d5.unpersistedBytes !== null ? $t('insight.lbl.walUnpersisted') : $t('insight.lbl.walFiles')
                 }}</span>
                 <span class="kv-v">
@@ -181,7 +177,7 @@
 
           <SubModuleCard
             card-id="card-D6"
-            class="col-4 card-col-between"
+            class="card-col-between"
             :level="data.d6.level"
             :flashing="flashingCardId === 'card-D6'"
             @select="$emit('select', 'D6')"
@@ -228,10 +224,9 @@
           <span class="lane__title lane__title--read">◂ {{ $t('insight.lane.read') }}</span>
           <span class="lane__hint">{{ $t('insight.lbl.dnReadHint') }}</span>
         </div>
-        <div class="grid-12">
+        <div class="dn-row dn-row--read">
           <SubModuleCard
             card-id="card-D9"
-            class="col-5"
             :level="data.d9.level"
             :flashing="flashingCardId === 'card-D9'"
             @select="$emit('select', 'D9')"
@@ -281,7 +276,7 @@
 
           <SubModuleCard
             card-id="card-D10"
-            class="col-3 card-col-between"
+            class="card-col-between"
             :level="data.d10.level"
             :flashing="flashingCardId === 'card-D10'"
             @select="$emit('select', 'D10')"
@@ -317,7 +312,6 @@
 
           <SubModuleCard
             card-id="card-D11"
-            class="col-4"
             :level="data.d11.level"
             :flashing="flashingCardId === 'card-D11'"
             @select="$emit('select', 'D11')"
@@ -348,12 +342,12 @@
         :flashing="flashingCardId === 'card-D13'"
         @select="$emit('select', 'D13')"
       >
-        <div class="inline-bar tabular">
+        <div class="inline-bar d13-bar tabular">
           <span class="card-title">
             D13 Access Layer · OpenDAL
             <span v-if="data.d13.scheme" class="tag-write" style="margin-left: 4px">{{ data.d13.scheme }}</span>
           </span>
-          <div class="inline-bar__items">
+          <div class="inline-bar__items d13-bar__items">
             <span class="kv-k">
               Read
               <strong class="kv-v"
@@ -430,6 +424,36 @@
 
 <style scoped lang="less">
   @import '../../styles/shared.less';
+
+  .dn-row {
+    display: grid;
+    gap: 8px;
+
+    &--entry {
+      grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.85fr) minmax(0, 1.42fr);
+    }
+
+    &--write {
+      grid-template-columns: minmax(0, 1.28fr) minmax(0, 1.04fr) minmax(0, 1.24fr);
+    }
+
+    &--read {
+      grid-template-columns: minmax(0, 1.28fr) minmax(0, 0.84fr) minmax(0, 1.44fr);
+    }
+  }
+
+  .kv-k--nowrap {
+    white-space: nowrap;
+  }
+
+  .d13-bar {
+    gap: 5px;
+    font-size: 10.5px;
+  }
+
+  .d13-bar__items {
+    gap: 8px;
+  }
 
   .region-meta {
     font-size: 11px;

@@ -10,11 +10,10 @@
       <span><strong class="arrow-read">↑</strong> {{ $t('insight.flow.sqlFeedback') }}</span>
     </div>
 
-    <div class="role-container">
-      <div class="role-header">
-        <div class="role-header__left">
+    <div class="role-container flow-container">
+      <div class="role-header flow-header">
+        <div class="role-header__left flow-header__left">
           <span class="role-header__title">{{ $t('insight.section.flownode') }}</span>
-          <span class="role-badge">{{ $t('insight.section.embedded') }}</span>
           <span
             class="flow-badge tabular"
             :style="{ color: (data.activeFlows ?? 0) > 0 ? WATERMARK_STYLES[2].text : '#8b7ba8' }"
@@ -33,28 +32,28 @@
 
       <div v-if="isExpanded" class="flownode-grid">
         <SubModuleCard card-id="card-FL1" @select="$emit('select', 'FL1')">
-          <div class="kv-k">{{ $t('insight.card.fl1') }}</div>
-          <div class="mid-num tabular">
+          <div class="flow-card-label">{{ $t('insight.card.fl1') }}</div>
+          <div class="flow-val tabular">
             {{ formatCompactNumber(data.dirtyWindows) }}
-            <span class="hero-unit">windows</span>
+            <span class="hero-unit">win</span>
           </div>
         </SubModuleCard>
 
         <SubModuleCard card-id="card-FL2" :level="data.level" @select="$emit('select', 'FL2')">
-          <div class="kv-k">{{ $t('insight.card.fl2') }}</div>
-          <div class="mid-num tabular" :style="{ color: WATERMARK_STYLES[data.level].text }">
+          <div class="flow-card-label">{{ $t('insight.card.fl2') }}</div>
+          <div class="flow-val tabular" :style="{ color: WATERMARK_STYLES[data.level].text }">
             {{ formatDurationMs(data.batchQueryP99Ms) }}
           </div>
         </SubModuleCard>
 
         <SubModuleCard card-id="card-FL3" :level="errLevel" @select="$emit('select', 'FL3')">
-          <div class="card-head">
-            <span class="kv-k">{{ $t('insight.card.fl3') }}</span>
-            <span class="card-metric tabular" :style="{ color: WATERMARK_STYLES[errLevel].text }">
+          <div class="card-head flow-card-head">
+            <span class="flow-card-label">{{ $t('insight.card.fl3') }}</span>
+            <span class="flow-err tabular" :style="{ color: WATERMARK_STYLES[errLevel].text }">
               err {{ formatRate(data.errorRate, '') }}
             </span>
           </div>
-          <div class="mid-num tabular">
+          <div class="flow-val tabular">
             {{ formatCompactNumber(data.inRowsRate) }} / {{ formatCompactNumber(data.outRowsRate) }}
             <span class="hero-unit">in/out</span>
           </div>
@@ -101,10 +100,30 @@
   .flownode-arrows {
     display: flex;
     align-items: center;
-    gap: 24px;
-    padding: 2px 0 4px 200px;
+    justify-content: space-around;
+    gap: 10px;
+    padding: 1px 6px 3px;
     font-size: 10px;
     color: var(--gpt-text-secondary, #8b7ba8);
+    white-space: nowrap;
+  }
+
+  .flow-container {
+    border-top: 2px solid rgba(112, 47, 237, 0.45);
+  }
+
+  .flow-header {
+    padding: 5px 10px;
+    flex-wrap: nowrap;
+  }
+
+  .flow-header__left {
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .flow-header .role-header__title {
+    white-space: nowrap;
   }
 
   .arrow-write {
@@ -121,8 +140,11 @@
   }
 
   .flow-badge {
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .collapse-btn {
@@ -132,6 +154,8 @@
     font-size: 11px;
     font-weight: 600;
     cursor: pointer;
+    flex-shrink: 0;
+    white-space: nowrap;
 
     &:hover {
       text-decoration: underline;
@@ -139,10 +163,38 @@
   }
 
   .flownode-grid {
-    padding: 8px;
+    padding: 6px;
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1fr) minmax(0, 1.28fr);
+    gap: 6px;
     background: rgba(250, 250, 250, 0.5);
+  }
+
+  .flow-card-head {
+    margin-bottom: 2px;
+  }
+
+  .flow-card-label {
+    font-size: 10px;
+    color: var(--gpt-text-secondary, #8b7ba8);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .flow-err {
+    font-size: 10px;
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .flow-val {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--gpt-main-dark, #473460);
+    line-height: 1.3;
+    margin-top: 2px;
+    white-space: nowrap;
   }
 </style>
