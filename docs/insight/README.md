@@ -1,5 +1,7 @@
 # Insight — Live Architecture Telemetry
 
+English | [简体中文](./README.zh-CN.md)
+
 **Insight** (`Dashboard → Insight` / `透视`) provides a real-time architectural telemetry view of a running GreptimeDB instance or distributed cluster, requiring **zero GreptimeDB backend modifications** and remaining compatible across Standalone and Multi-Node Cluster deployments.
 
 ## Key Capabilities
