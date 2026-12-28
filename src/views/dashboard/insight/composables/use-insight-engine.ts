@@ -27,6 +27,7 @@ export default function useInsightEngine() {
     pinnedDatanode: null,
     pinnedMetasrv: null,
   })
+  const pinNotice = ref<{ role: NodeRole; nodeId: string } | null>(null)
 
   let lastInfo: InfoSchemaData | null = null
   let lastTelemetry: TelemetryMetrics = createEmptyTelemetry()
@@ -34,6 +35,12 @@ export default function useInsightEngine() {
   let isDisposed = false
   let inFlight = false
   let pendingRefresh = false
+  let failoverGraceTicks = 0
+  const MAX_FAILOVER_GRACE_TICKS = 2
+
+  function clearPinNotice() {
+    pinNotice.value = null
+  }
 
   function resolvePromMatchForId(nodeId: string | null): string | null {
     if (!nodeId) return null
@@ -52,7 +59,7 @@ export default function useInsightEngine() {
   function rebuildFromCache() {
     if (!lastInfo) return
     const activeDb = settings.metricsDb || detectedMetricsDb.value
-    snapshot.value = buildInsightSnapshot({
+    const buildParams = {
       telemetry: lastTelemetry,
       info: lastInfo,
       limits: settings.limits,
@@ -61,7 +68,40 @@ export default function useInsightEngine() {
       sampleCount: directProvider.sampleCount,
       isSamplingRates: resolvedSource.value === 'metrics' && directProvider.sampleCount < 2,
       scope: { ...clusterScope },
-    })
+    }
+    let nextSnapshot = buildInsightSnapshot(buildParams)
+
+    // Auto-unpin any pinned node that has been retired or disappeared after rolling upgrade/scale-in
+    if (nextSnapshot.deployMode === 'cluster' && nextSnapshot.cluster.nodes.length > 0) {
+      let cleared: { role: NodeRole; nodeId: string } | null = null
+      if (
+        clusterScope.pinnedFrontend &&
+        !nextSnapshot.cluster.frontends.some((n) => n.id === clusterScope.pinnedFrontend)
+      ) {
+        cleared = { role: 'FRONTEND', nodeId: clusterScope.pinnedFrontend }
+        clusterScope.pinnedFrontend = null
+      }
+      if (
+        clusterScope.pinnedDatanode &&
+        !nextSnapshot.cluster.datanodes.some((n) => n.id === clusterScope.pinnedDatanode)
+      ) {
+        cleared = { role: 'DATANODE', nodeId: clusterScope.pinnedDatanode }
+        clusterScope.pinnedDatanode = null
+      }
+      if (
+        clusterScope.pinnedMetasrv &&
+        !nextSnapshot.cluster.metasrvs.some((n) => n.id === clusterScope.pinnedMetasrv)
+      ) {
+        cleared = { role: 'METASRV', nodeId: clusterScope.pinnedMetasrv }
+        clusterScope.pinnedMetasrv = null
+      }
+      if (cleared) {
+        pinNotice.value = cleared
+        nextSnapshot = buildInsightSnapshot({ ...buildParams, scope: { ...clusterScope } })
+      }
+    }
+
+    snapshot.value = nextSnapshot
   }
 
   async function resolveActiveSource(info: InfoSchemaData): Promise<ActiveSourceKind> {
@@ -140,6 +180,19 @@ export default function useInsightEngine() {
         info.deployMode = lastInfo.deployMode
         info.nodeCount = lastInfo.nodeCount
         info.nodes = lastInfo.nodes
+      } else if (info.deployMode === 'cluster' && lastInfo && lastInfo.deployMode === 'cluster') {
+        // Metasrv leader failover resets in-memory heartbeats; briefly carry forward previous
+        // data-plane nodes for up to 2 ticks while DNs (3s) and FEs (18s) re-register.
+        const isDataPlane = (role: NodeRole) => role === 'FRONTEND' || role === 'DATANODE' || role === 'FLOWNODE'
+        const newDataNodes = info.nodes.filter((n) => isDataPlane(n.role))
+        const prevDataNodes = lastInfo.nodes.filter((n) => isDataPlane(n.role))
+        if (newDataNodes.length === 0 && prevDataNodes.length > 0 && failoverGraceTicks < MAX_FAILOVER_GRACE_TICKS) {
+          info.nodes = [...info.nodes, ...prevDataNodes]
+          info.nodeCount = info.nodes.length
+          failoverGraceTicks += 1
+        } else if (newDataNodes.length > 0) {
+          failoverGraceTicks = 0
+        }
       }
       lastInfo = info
 
@@ -179,7 +232,13 @@ export default function useInsightEngine() {
       } else if (source === 'promql') {
         const db = settings.metricsDb || detectedMetricsDb.value
         if (db) {
-          lastTelemetry = await fetchPromQLTelemetry(db, currentPromScopeSelectors(), info.deployMode === 'cluster')
+          lastTelemetry = await fetchPromQLTelemetry(
+            db,
+            currentPromScopeSelectors(),
+            info.deployMode === 'cluster',
+            info.nodes,
+            { ...clusterScope }
+          )
         } else {
           lastTelemetry = createEmptyTelemetry()
         }
@@ -220,6 +279,7 @@ export default function useInsightEngine() {
     } else {
       return
     }
+    pinNotice.value = null
     // Update UI pin badge immediately before async telemetry refetch completes
     rebuildFromCache()
     if (resolvedSource.value === 'promql') {
@@ -292,6 +352,8 @@ export default function useInsightEngine() {
       clusterScope.pinnedFrontend = null
       clusterScope.pinnedDatanode = null
       clusterScope.pinnedMetasrv = null
+      pinNotice.value = null
+      failoverGraceTicks = 0
       clearTimer()
       tick(true)
     }
@@ -316,6 +378,8 @@ export default function useInsightEngine() {
     detectedMetricsDb,
     resolvedSource,
     clusterScope,
+    pinNotice,
+    clearPinNotice,
     refreshNow,
     pinNode,
     switchSource,

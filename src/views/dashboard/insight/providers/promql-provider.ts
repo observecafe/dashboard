@@ -1,9 +1,24 @@
-import { queryInsightPromInstant, queryInsightPromRange, type InsightPromVectorSample } from '@/api/insight'
-import type { TrendPoint } from '../types'
+import {
+  isPromQueryPlanError,
+  queryInsightPromInstant,
+  queryInsightPromRange,
+  type InsightPromVectorSample,
+} from '@/api/insight'
+import type { ClusterScope, NodeRole, TrendPoint } from '../types'
 import { MODULE_SPECS } from '../spec/modules'
+import type { RawClusterNode } from './info-schema-provider'
+import {
+  assignNodeIds,
+  classifyRawClusterNodes,
+  findNodePromKey,
+  hostWithoutPort,
+  type PromDiscoveryContext,
+} from './cluster-snapshot-builder'
 import { createEmptyTelemetry, type TelemetryMetrics } from './telemetry'
 
 const MARKER_LABEL = 'insight_key'
+const SPLIT_CACHE_TTL_MS = 5 * 60 * 1000
+const MAX_PROM_ALLOWLIST_NODES = 24
 
 type PromVectorSample = InsightPromVectorSample
 
@@ -13,10 +28,21 @@ export interface PromQLScopeSelectors {
   metasrv?: string | null
 }
 
-const splitBatchCache = new Set<string>()
+/** Maps `${db}:${batchId}` -> expiry epoch ms so planner-error splits heal automatically. */
+const splitBatchCache = new Map<string, number>()
 
 export function resetPromQLBatchCache(): void {
   splitBatchCache.clear()
+}
+
+function isBatchSplitCached(cacheKey: string): boolean {
+  const expiresAt = splitBatchCache.get(cacheKey)
+  if (!expiresAt) return false
+  if (Date.now() > expiresAt) {
+    splitBatchCache.delete(cacheKey)
+    return false
+  }
+  return true
 }
 
 interface MarkedPromItem {
@@ -42,18 +68,33 @@ function mapByLabel(samples: PromVectorSample[], label: string): Record<string, 
   return out
 }
 
-function mapByNode(samples: PromVectorSample[], selectorRegistry: Record<string, string>): Record<string, number> {
+function mapByNode(
+  samples: PromVectorSample[],
+  selectorRegistry: Record<string, string>,
+  podByKey: Record<string, string>,
+  sampleTsRegistry?: Record<string, number>
+): Record<string, number> {
   const out: Record<string, number> = {}
   samples.forEach((s) => {
     const pod = s.metric?.pod?.trim()
     const instance = s.metric?.instance?.trim()
-    const key = pod || instance
-    if (key && !selectorRegistry[key]) {
-      selectorRegistry[key] = pod ? `pod=${pod}` : `instance=${instance}`
+    // Key by `instance` first so a pod whose IP changed during rolling upgrade
+    // never merges old-IP and new-IP samples into the same bucket.
+    const key = instance || pod
+    if (!key) return
+    if (!selectorRegistry[key]) {
+      selectorRegistry[key] = instance ? `instance=${instance}` : `pod=${pod}`
+    }
+    if (pod && !podByKey[key]) {
+      podByKey[key] = pod
     }
     const v = Number(s.value?.[1])
-    if (key && Number.isFinite(v)) {
-      out[key] = (out[key] || 0) + v
+    if (Number.isFinite(v)) {
+      if (sampleTsRegistry) {
+        sampleTsRegistry[key] = Math.max(sampleTsRegistry[key] ?? 0, v)
+      } else {
+        out[key] = (out[key] || 0) + v
+      }
     }
   })
   return out
@@ -107,13 +148,17 @@ async function queryPromMarkedBatch(
   if (items.length === 0) return {}
   const cacheKey = `${db}:${batchId}`
 
-  if (!splitBatchCache.has(cacheKey)) {
+  if (!isBatchSplitCached(cacheKey)) {
     const joined = items.map((item) => wrapMarker(item.expr, item.key)).join(' or ')
     try {
       const samples = await queryInsightPromInstant(joined, db, 6000)
       return mapByMarker(samples)
-    } catch {
-      splitBatchCache.add(cacheKey)
+    } catch (err) {
+      // Only cache split mode for genuine PromQL planner/schema errors (HTTP 400);
+      // never let transient 5xx/failover/network blips permanently degrade the session.
+      if (isPromQueryPlanError(err)) {
+        splitBatchCache.set(cacheKey, Date.now() + SPLIT_CACHE_TTL_MS)
+      }
     }
   }
 
@@ -206,24 +251,155 @@ export async function probeMetricsDatabase(availableDatabases: string[]): Promis
 }
 
 /**
+ * Discover active Prometheus `(instance, pod)` keys and their latest actual scrape
+ * timestamps (via `timestamp(...)`) in one lightweight pre-flight query. Falls back
+ * to `count by (instance, pod)` on older GreptimeDB versions if needed.
+ */
+async function discoverPromInstances(db: string, t: TelemetryMetrics): Promise<PromDiscoveryContext> {
+  const tsSamples = await queryPromInstant('max by (instance, pod) (timestamp(greptime_runtime_threads_alive))', db)
+  if (tsSamples.length > 0) {
+    mapByNode(tsSamples, t.perNodePromSelector, t.perNodePodByKey, t.perNodeSampleTsSec)
+  } else {
+    const fallbackSamples = await queryPromInstant('count by (instance, pod) (greptime_runtime_threads_alive)', db)
+    mapByNode(fallbackSamples, t.perNodePromSelector, t.perNodePodByKey)
+  }
+  return {
+    selectorByKey: t.perNodePromSelector,
+    podByKey: t.perNodePodByKey,
+    sampleTsSec: t.perNodeSampleTsSec,
+  }
+}
+
+function buildInstancesMatcher(instances: string[], exclude = false): string {
+  const unique = Array.from(new Set(instances.filter(Boolean)))
+  if (unique.length === 0) return ''
+  if (unique.length === 1) {
+    return `${exclude ? 'instance!=' : 'instance='}"${escapePromValue(unique[0])}"`
+  }
+  const op = exclude ? '!~' : '=~'
+  return `instance${op}"${unique.map(escapePromRegex).join('|')}"`
+}
+
+function resolveLiveRoleFragments(
+  rawNodes: RawClusterNode[],
+  scope: ClusterScope | undefined,
+  discovery: PromDiscoveryContext
+): { frontend: string; datanode: string; metasrv: string; flownode: string } {
+  const classified = classifyRawClusterNodes(rawNodes, discovery)
+  const activeRaw = classified.filter((c) => c.lifecycle !== 'retired').map((c) => c.raw)
+  const retiredRaw = classified.filter((c) => c.lifecycle === 'retired').map((c) => c.raw)
+  const activeIds = assignNodeIds(activeRaw)
+  const discoveryKeys = Object.keys(discovery.selectorByKey)
+
+  const matchRawToSelector = (node: RawClusterNode): { key: string | null; selector: string | null } => {
+    const key = findNodePromKey(node, discoveryKeys, discovery.podByKey, discovery.sampleTsSec)
+    return { key, selector: key ? discovery.selectorByKey[key] : null }
+  }
+
+  // Track all instances matched by active nodes across the cluster so any other discovered
+  // instance can be recognized as stale/retired when using denylist mode on > 24-node clusters.
+  const allActiveMatchedKeys = new Set<string>()
+  const activeByRole: Record<NodeRole, Array<{ id: string; raw: RawClusterNode; key: string | null }>> = {
+    STANDALONE: [],
+    FRONTEND: [],
+    DATANODE: [],
+    METASRV: [],
+    FLOWNODE: [],
+  }
+  activeRaw.forEach((raw, i) => {
+    const { key } = matchRawToSelector(raw)
+    if (key) allActiveMatchedKeys.add(key)
+    activeByRole[raw.role].push({ id: activeIds[i], raw, key })
+  })
+
+  const retiredKeys = new Set<string>()
+  retiredRaw.forEach((raw) => {
+    const { key } = matchRawToSelector(raw)
+    if (key && !allActiveMatchedKeys.has(key)) retiredKeys.add(key)
+  })
+  // Any discovered instance not matched by any active node is also stale (e.g. removed from cluster_info)
+  discoveryKeys.forEach((k) => {
+    if (!allActiveMatchedKeys.has(k) && discovery.selectorByKey[k]?.startsWith('instance=')) {
+      retiredKeys.add(k)
+    }
+  })
+
+  const buildForRole = (role: NodeRole, pinnedId: string | null | undefined): string => {
+    const entries = activeByRole[role]
+
+    // 1. Pinned mode: resolve directly against fresh active node list (zero 1-tick IP lag)
+    if (pinnedId) {
+      const pinned = entries.find((e) => e.id === pinnedId)
+      if (pinned) {
+        if (pinned.key && discovery.selectorByKey[pinned.key]) {
+          return buildNodeMatcherFragment(discovery.selectorByKey[pinned.key])
+        }
+        const fallbackToken = hostWithoutPort(pinned.raw.addr) || pinned.raw.hostname || pinnedId
+        return buildNodeMatcherFragment(fallbackToken)
+      }
+      // Pinned node retired or vanished -> fall through to live cluster All mode immediately
+    }
+
+    // 2. Cluster All mode: scope PromQL to currently active instances to eliminate 5m lookback ghost series
+    const liveInstances = entries
+      .map((e) => (e.key && discovery.selectorByKey[e.key]?.startsWith('instance=') ? e.key : ''))
+      .filter(Boolean)
+
+    if (liveInstances.length === 0) return ''
+    if (liveInstances.length <= MAX_PROM_ALLOWLIST_NODES) {
+      return buildInstancesMatcher(liveInstances, false)
+    }
+    const staleInstances = Array.from(retiredKeys).filter((k) => discovery.selectorByKey[k]?.startsWith('instance='))
+    if (staleInstances.length > 0 && staleInstances.length <= MAX_PROM_ALLOWLIST_NODES) {
+      return buildInstancesMatcher(staleInstances, true)
+    }
+    return ''
+  }
+
+  return {
+    frontend: buildForRole('FRONTEND', scope?.pinnedFrontend),
+    datanode: buildForRole('DATANODE', scope?.pinnedDatanode),
+    metasrv: buildForRole('METASRV', scope?.pinnedMetasrv),
+    flownode: buildForRole('FLOWNODE', null),
+  }
+}
+
+/**
  * PromQL provider: fetches batched instant PromQL queries against a
  * metrics database on the connected GreptimeDB instance.
- * Supports independent per-role node pinning and per-node heat strip telemetry in cluster mode.
+ * Supports independent per-role node pinning, live-instance filtering (preventing 5m lookback
+ * double-counting across rolling upgrades/scale-in), and per-node heat strip telemetry.
  */
 export async function fetchPromQLTelemetry(
   db: string,
   scopeSelectors?: PromQLScopeSelectors,
-  isCluster = false
+  isCluster?: boolean,
+  rawNodes?: RawClusterNode[],
+  scope?: ClusterScope
 ): Promise<TelemetryMetrics> {
+  const clusterMode = Boolean(isCluster)
   const t = createEmptyTelemetry()
 
-  const feFrag = buildNodeMatcherFragment(scopeSelectors?.frontend)
-  const dnFrag = buildNodeMatcherFragment(scopeSelectors?.datanode)
-  const msFrag = buildNodeMatcherFragment(scopeSelectors?.metasrv)
+  let feFrag = buildNodeMatcherFragment(scopeSelectors?.frontend)
+  let dnFrag = buildNodeMatcherFragment(scopeSelectors?.datanode)
+  let msFrag = buildNodeMatcherFragment(scopeSelectors?.metasrv)
+  let flFrag = ''
+
+  let preflightDiscovered = false
+  if (clusterMode && rawNodes && rawNodes.length > 0) {
+    const discovery = await discoverPromInstances(db, t)
+    preflightDiscovered = true
+    const resolved = resolveLiveRoleFragments(rawNodes, scope, discovery)
+    feFrag = resolved.frontend
+    dnFrag = resolved.datanode
+    msFrag = resolved.metasrv
+    flFrag = resolved.flownode
+  }
 
   const fe = (extra = '') => buildSelector(feFrag, extra)
   const dn = (extra = '') => buildSelector(dnFrag, extra)
   const ms = (extra = '') => buildSelector(msFrag, extra)
+  const fl = (extra = '') => buildSelector(flFrag, extra)
 
   // Batch 1: Flat scalar rates & ingress metrics (Frontend-scoped; no nested `or`)
   const batchScalarIngressItems: MarkedPromItem[] = [
@@ -333,9 +509,9 @@ export async function fetchPromQLTelemetry(
     { key: 'opendal_err', expr: `sum(rate(opendal_operation_errors_total${dn('error!="NotFound"')}[1m]))` },
     { key: 'gc_runs', expr: `sum(rate(greptime_mito_gc_runs_total${dn()}[1m]))` },
     { key: 'gc_err', expr: `sum(rate(greptime_mito_gc_errors_total${dn()}[1m]))` },
-    { key: 'flow_tasks', expr: 'sum(greptime_flow_task_count)' },
-    { key: 'flow_dirty', expr: 'sum(greptime_flow_batching_engine_bulk_mark_time_window)' },
-    { key: 'flow_err', expr: 'sum(rate(greptime_flow_batching_error_count[1m]))' },
+    { key: 'flow_tasks', expr: `sum(greptime_flow_task_count${fl()})` },
+    { key: 'flow_dirty', expr: `sum(greptime_flow_batching_engine_bulk_mark_time_window${fl()})` },
+    { key: 'flow_err', expr: `sum(rate(greptime_flow_batching_error_count${fl()}[1m]))` },
   ]
 
   // Latency P99 histograms & ratio queries run individually (never `or`-chained across tables)
@@ -391,7 +567,7 @@ export async function fetchPromQLTelemetry(
       ),
     () =>
       queryPromInstant(
-        'sum(rate(greptime_flow_batching_engine_query_time_secs_sum[1m])) / sum(rate(greptime_flow_batching_engine_query_time_secs_count[1m]))',
+        `sum(rate(greptime_flow_batching_engine_query_time_secs_sum${fl()}[1m])) / sum(rate(greptime_flow_batching_engine_query_time_secs_count${fl()}[1m]))`,
         db
       ),
     () =>
@@ -446,7 +622,7 @@ export async function fetchPromQLTelemetry(
     () => queryPromInstant(`sum by (operation, scheme) (rate(opendal_operation_bytes_sum${dn()}[1m]))`, db),
     () =>
       queryPromInstant(`sum by (operation, scheme) (rate(opendal_operation_duration_seconds_count${dn()}[1m]))`, db),
-    () => queryPromInstant('sum by (direction) (rate(greptime_flow_processed_rows[1m]))', db),
+    () => queryPromInstant(`sum by (direction) (rate(greptime_flow_processed_rows${fl()}[1m]))`, db),
   ]
 
   // Cluster-only flat scalar batches (zero overhead in standalone mode; no histograms or nested `or`)
@@ -508,8 +684,11 @@ export async function fetchPromQLTelemetry(
             `histogram_quantile(0.99, sum by (datanode_region_request_type, le) (rate(greptime_datanode_handle_region_request_elapsed_bucket${dn()}[1m])))`,
             db
           ),
-        // Unfiltered per-node discovery + breakdown for Node Heat Strip & Comparison Matrix
-        () => queryPromInstant('count by (instance, pod) (greptime_runtime_threads_alive)', db),
+        // Unfiltered per-node discovery (skipped if pre-flight discovery already ran) + breakdown
+        () =>
+          preflightDiscovered
+            ? Promise.resolve([])
+            : queryPromInstant('count by (instance, pod) (greptime_runtime_threads_alive)', db),
         () => queryPromInstant('sum by (instance, pod) (greptime_mito_write_buffer_bytes)', db),
         () => queryPromInstant('sum by (instance, pod) (greptime_mito_write_stalling_count)', db),
         () =>
@@ -764,13 +943,15 @@ export async function fetchPromQLTelemetry(
     t.regionReqQpsByType = mapByLabel(sD1Types, 'datanode_region_request_type')
     t.regionReqP99MsByType = secMapToMs(mapByLabel(sD1P99, 'datanode_region_request_type'))
 
-    // Populate universal node selector registry first so all roles get exact pod/instance matchers
-    mapByNode(sNodeDiscovery, t.perNodePromSelector)
-    t.perNodeWriteBufferBytes = mapByNode(sPerNodeWb, t.perNodePromSelector)
-    t.perNodeStalling = mapByNode(sPerNodeStall, t.perNodePromSelector)
-    t.perNodeReqMemPct = mapByNode(sPerNodeReqMem, t.perNodePromSelector)
-    t.perNodeErrorRate = mapByNode(sPerNodeErr, t.perNodePromSelector)
-    t.perNodeMaxWorkerWaitMs = secMapToMs(mapByNode(sPerNodeWait, t.perNodePromSelector))
+    // Populate universal node selector registry first so all roles get exact instance/pod matchers
+    if (!preflightDiscovered) {
+      mapByNode(sNodeDiscovery, t.perNodePromSelector, t.perNodePodByKey)
+    }
+    t.perNodeWriteBufferBytes = mapByNode(sPerNodeWb, t.perNodePromSelector, t.perNodePodByKey)
+    t.perNodeStalling = mapByNode(sPerNodeStall, t.perNodePromSelector, t.perNodePodByKey)
+    t.perNodeReqMemPct = mapByNode(sPerNodeReqMem, t.perNodePromSelector, t.perNodePodByKey)
+    t.perNodeErrorRate = mapByNode(sPerNodeErr, t.perNodePromSelector, t.perNodePodByKey)
+    t.perNodeMaxWorkerWaitMs = secMapToMs(mapByNode(sPerNodeWait, t.perNodePromSelector, t.perNodePodByKey))
   }
 
   return t

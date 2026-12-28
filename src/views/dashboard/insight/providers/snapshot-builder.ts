@@ -28,7 +28,7 @@ import {
 import type { InfoSchemaData } from './info-schema-provider'
 import { createEmptyTelemetry, type TelemetryMetrics } from './telemetry'
 import {
-  buildClusterNodes,
+  buildClusterNodePartitions,
   buildMetasrvAndCompactor,
   computeRoleHotspot,
   makeEmptyHotspot,
@@ -251,12 +251,55 @@ export function buildInsightSnapshot(params: {
 
   const wbLimitBytes = limits.writeBufferMB ? limits.writeBufferMB * 1024 * 1024 : null
 
-  // Pre-build cluster node summaries & per-role hotspot rollups (empty in standalone)
-  const clusterNodes = isCluster ? buildClusterNodes(info.nodes || [], t, wbLimitBytes) : []
+  // Pre-build active & retired cluster node summaries and per-role hotspot rollups (empty in standalone)
+  const { activeNodes: clusterNodes, retiredNodes } = isCluster
+    ? buildClusterNodePartitions(info.nodes || [], t, wbLimitBytes)
+    : { activeNodes: [], retiredNodes: [] }
   const frontends = clusterNodes.filter((n) => n.role === 'FRONTEND')
   const datanodes = clusterNodes.filter((n) => n.role === 'DATANODE')
   const metasrvs = clusterNodes.filter((n) => n.role === 'METASRV')
   const flownodes = clusterNodes.filter((n) => n.role === 'FLOWNODE')
+
+  const activeVersions = Array.from(
+    new Set((isCluster ? clusterNodes.map((n) => n.version) : [info.version]).map((v) => v.trim()).filter(Boolean))
+  ).sort()
+
+  // Compute live cluster CPU/Memory strictly from active (non-retired) nodes so zombie
+  // rolling-upgrade entries never inflate host totals.
+  let activeCpuUsed = info.cpuUsedMillicores
+  let activeCpuTotal = info.cpuTotalMillicores
+  let activeMemUsed = info.memUsedBytes
+  let activeMemTotal = info.memTotalBytes
+  if (isCluster && clusterNodes.length > 0) {
+    let cpuU = 0
+    let cpuT = 0
+    let hasCpu = false
+    let memU = 0
+    let memT = 0
+    let hasMem = false
+    clusterNodes.forEach((n) => {
+      if (n.memUsedBytes !== null && n.memTotalBytes && n.memTotalBytes > 0) {
+        memU += n.memUsedBytes
+        memT += n.memTotalBytes
+        hasMem = true
+      }
+      if (n.cpuPct !== null) {
+        cpuU += n.cpuPct
+        cpuT += 100
+        hasCpu = true
+      }
+    })
+    if (hasCpu) {
+      activeCpuUsed = cpuU
+      activeCpuTotal = cpuT
+    }
+    if (hasMem) {
+      activeMemUsed = memU
+      activeMemTotal = memT
+    }
+  }
+  const activeNodeCount = isCluster ? clusterNodes.length || info.nodeCount : info.nodeCount
+  const primaryActiveVersion = activeVersions.length > 0 ? activeVersions[activeVersions.length - 1] : info.version
 
   const feHotspot = isCluster ? computeRoleHotspot(frontends) : makeEmptyHotspot()
   const dnHotspot = isCluster ? computeRoleHotspot(datanodes) : makeEmptyHotspot()
@@ -272,12 +315,12 @@ export function buildInsightSnapshot(params: {
 
   // ==================== 1. PROCESS RESOURCES ====================
   const cpuPct =
-    info.cpuUsedMillicores !== null && info.cpuTotalMillicores && info.cpuTotalMillicores > 0
-      ? Math.min(100, (info.cpuUsedMillicores / info.cpuTotalMillicores) * 100)
+    activeCpuUsed !== null && activeCpuTotal && activeCpuTotal > 0
+      ? Math.min(100, (activeCpuUsed / activeCpuTotal) * 100)
       : t.processCpuPct
 
-  const memUsedBytes = info.memUsedBytes ?? t.processMemBytes
-  const memTotalBytes = info.memTotalBytes ?? t.processMemLimitBytes
+  const memUsedBytes = activeMemUsed ?? t.processMemBytes
+  const memTotalBytes = activeMemTotal ?? t.processMemLimitBytes
   const memPct =
     memUsedBytes !== null && memTotalBytes && memTotalBytes > 0
       ? Math.min(100, (memUsedBytes / memTotalBytes) * 100)
@@ -1284,7 +1327,7 @@ export function buildInsightSnapshot(params: {
   return {
     timestamp: Date.now(),
     deployMode: info.deployMode,
-    nodeCount: info.nodeCount,
+    nodeCount: activeNodeCount,
     activeSource,
     metricsDb,
     sampleCount,
@@ -1292,12 +1335,12 @@ export function buildInsightSnapshot(params: {
     process: {
       hostname: info.hostname,
       addr: info.addr,
-      version: info.version,
+      version: primaryActiveVersion,
       gitCommit: info.gitCommit,
       uptime: info.uptime,
       cpuPct,
-      cpuUsedMillicores: info.cpuUsedMillicores,
-      cpuTotalMillicores: info.cpuTotalMillicores,
+      cpuUsedMillicores: activeCpuUsed,
+      cpuTotalMillicores: activeCpuTotal,
       memUsedBytes,
       memTotalBytes,
       memPct,
@@ -1540,10 +1583,12 @@ export function buildInsightSnapshot(params: {
     compactionTasksCount: info.compactionTasksCount,
     cluster: {
       nodes: clusterNodes,
+      retiredNodes,
       frontends,
       datanodes,
       metasrvs,
       flownodes,
+      versions: activeVersions,
       scope,
       metasrv,
       remoteCompactor,

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import axios from 'axios'
+import { isPromQueryPlanError, isUnsupportedSqlError } from '@/api/insight'
 import { DirectMetricsProvider, parseRunningConfigLimits } from './direct-metrics-provider'
+import type { RawClusterNode } from './info-schema-provider'
 import {
   fetchPromQLModuleTrend,
   fetchPromQLTelemetry,
@@ -221,5 +223,185 @@ describe('PromQL compatibility layer (v1.0–v1.4+)', () => {
     expect(steps).toEqual(['60', '10'])
     expect(pts).toHaveLength(3)
     expect(pts[2].value).toBe(2048)
+  })
+
+  it('does NOT poison splitBatchCache on transient 500/failover/timeout errors during rolling restarts', async () => {
+    let combinedAttempts = 0
+    vi.spyOn(axios, 'get').mockImplementation(async (_url, cfg: any) => {
+      const q = String(cfg?.params?.query || '')
+      if (q.includes(' or ') && q.includes('ingest_rows')) {
+        combinedAttempts += 1
+        if (combinedAttempts === 1) {
+          throw new Error('Internal error: 1003')
+        }
+        return {
+          data: {
+            result: [{ metric: { insight_key: 'ingest_rows' }, value: [1, '99'] }],
+          },
+        } as any
+      }
+      if (q.includes('greptime_table_operator_ingest_rows')) {
+        return { data: { result: [{ metric: {}, value: [1, '88'] }] } } as any
+      }
+      return { data: { result: [] } } as any
+    })
+
+    const t1 = await fetchPromQLTelemetry('greptime_metrics', undefined, false)
+    expect(t1.ingestRowsRate).toBeCloseTo(88, 4)
+    expect(combinedAttempts).toBe(1)
+
+    // Next tick retries the batched `or` query and succeeds instead of staying split permanently
+    const t2 = await fetchPromQLTelemetry('greptime_metrics', undefined, false)
+    expect(t2.ingestRowsRate).toBeCloseTo(99, 4)
+    expect(combinedAttempts).toBe(2)
+  })
+
+  it('classifies SQL unsupported vs transient failover errors accurately', () => {
+    expect(isUnsupportedSqlError({ error: 'Table not found: information_schema.compaction_tasks' })).toBe(true)
+    expect(isUnsupportedSqlError({ error: 'Unsupported operation: process_list in distributed mode' })).toBe(true)
+    expect(isUnsupportedSqlError({ error: 'Internal error: 1003' })).toBe(false)
+    expect(isUnsupportedSqlError({ error: 'Request failed with status code 502' })).toBe(false)
+    expect(isUnsupportedSqlError({ error: 'Failed to ask leader' })).toBe(false)
+    expect(isUnsupportedSqlError({ error: 'timeout of 5000ms exceeded' })).toBe(false)
+
+    expect(isPromQueryPlanError(new Error('HTTP 400: No field named status.'))).toBe(true)
+    expect(isPromQueryPlanError({ error: 'Internal error: 1003' })).toBe(false)
+    expect(isPromQueryPlanError({ error: 'Network Error' })).toBe(false)
+  })
+
+  it('scopes Cluster PromQL queries to active instances and follows IP changes on pinned StatefulSet pods', async () => {
+    const capturedQueries: string[] = []
+    const nowSec = 1_798_461_200
+
+    vi.spyOn(axios, 'get').mockImplementation(async (_url, cfg: any) => {
+      const q = String(cfg?.params?.query || '')
+      capturedQueries.push(q)
+      if (q.includes('timestamp(greptime_runtime_threads_alive)')) {
+        return {
+          data: {
+            result: [
+              // Live datanodes (.30 and rolled-IP .36) + stale dead .31 (same pod=dn-1) & dead .32 (dn-2)
+              { metric: { instance: '172.31.0.30:4000', pod: 'dn-0' }, value: [nowSec, String(nowSec - 2)] },
+              { metric: { instance: '172.31.0.31:4000', pod: 'dn-1' }, value: [nowSec, String(nowSec - 80)] },
+              { metric: { instance: '172.31.0.36:4000', pod: 'dn-1' }, value: [nowSec, String(nowSec - 1)] },
+              { metric: { instance: '172.31.0.32:4000', pod: 'dn-2' }, value: [nowSec, String(nowSec - 90)] },
+              { metric: { instance: '172.31.0.20:4000', pod: 'fe-0' }, value: [nowSec, String(nowSec - 2)] },
+              { metric: { instance: '172.31.0.15:4000', pod: 'ms-2' }, value: [nowSec, String(nowSec - 2)] },
+            ],
+          },
+        } as any
+      }
+      if (q.includes('sum by (instance, pod) (greptime_mito_write_buffer_bytes)')) {
+        return {
+          data: {
+            result: [
+              { metric: { instance: '172.31.0.31:4000', pod: 'dn-1' }, value: [nowSec, '1000'] },
+              { metric: { instance: '172.31.0.36:4000', pod: 'dn-1' }, value: [nowSec, '2500'] },
+            ],
+          },
+        } as any
+      }
+      return { data: { result: [] } } as any
+    })
+
+    const rawNodes: RawClusterNode[] = [
+      {
+        peerId: 0,
+        role: 'DATANODE',
+        addr: '172.31.0.30:4001',
+        hostname: 'dn-0',
+        version: '1.4.0-beta.2',
+        gitCommit: '',
+        uptime: '10m',
+        activeTime: '1s',
+        cpuUsedMillicores: 100,
+        cpuTotalMillicores: 4000,
+        memUsedBytes: 100,
+        memTotalBytes: 1000,
+        isLeader: false,
+        leaderRegions: 3,
+        followerRegions: 0,
+        workloads: [],
+      },
+      {
+        peerId: 1,
+        role: 'DATANODE',
+        addr: '172.31.0.36:4001',
+        hostname: 'dn-1',
+        version: '1.4.0-beta.3',
+        gitCommit: '',
+        uptime: '20s',
+        activeTime: '1s',
+        cpuUsedMillicores: 100,
+        cpuTotalMillicores: 4000,
+        memUsedBytes: 100,
+        memTotalBytes: 1000,
+        isLeader: false,
+        leaderRegions: 2,
+        followerRegions: 0,
+        workloads: [],
+      },
+      {
+        peerId: -1,
+        role: 'FRONTEND',
+        addr: '172.31.0.20:4001',
+        hostname: 'fe-0',
+        version: '1.4.0-beta.2',
+        gitCommit: '',
+        uptime: '10m',
+        activeTime: '4s',
+        cpuUsedMillicores: 100,
+        cpuTotalMillicores: 4000,
+        memUsedBytes: 100,
+        memTotalBytes: 1000,
+        isLeader: false,
+        leaderRegions: null,
+        followerRegions: null,
+        workloads: [],
+      },
+      {
+        peerId: -1,
+        role: 'METASRV',
+        addr: '172.31.0.15:3002',
+        hostname: 'ms-2',
+        version: '1.4.0-beta.3',
+        gitCommit: '',
+        uptime: '20s',
+        activeTime: '',
+        cpuUsedMillicores: 100,
+        cpuTotalMillicores: 4000,
+        memUsedBytes: 100,
+        memTotalBytes: 1000,
+        isLeader: true,
+        leaderRegions: null,
+        followerRegions: null,
+        workloads: [],
+      },
+    ]
+
+    // 1. All mode: Datanode queries MUST allowlist only .30 and .36 (excluding dead .31 & .32)
+    const tAll = await fetchPromQLTelemetry('greptime_metrics', undefined, true, rawNodes, {
+      pinnedFrontend: null,
+      pinnedDatanode: null,
+      pinnedMetasrv: null,
+    })
+    const dnBatchAll = capturedQueries.find((q) => q.includes('greptime_mito_region_count')) || ''
+    expect(dnBatchAll).toContain('172\\\\.31\\\\.0\\\\.30:4000|172\\\\.31\\\\.0\\\\.36:4000')
+    expect(dnBatchAll).not.toContain('172\\\\.31\\\\.0\\\\.31')
+    expect(dnBatchAll).not.toContain('172\\\\.31\\\\.0\\\\.32')
+    // Per-node map keeps old .31 and new .36 separate (zero pod double-counting)
+    expect(tAll.perNodeWriteBufferBytes['172.31.0.36:4000']).toBe(2500)
+    expect(tAll.perNodeWriteBufferBytes['172.31.0.31:4000']).toBe(1000)
+
+    // 2. Pinned dn-1 mode: resolves immediately to new live IP .36 (never old .31 or double-counting pod=dn-1)
+    capturedQueries.length = 0
+    await fetchPromQLTelemetry('greptime_metrics', undefined, true, rawNodes, {
+      pinnedFrontend: null,
+      pinnedDatanode: 'dn-1',
+      pinnedMetasrv: null,
+    })
+    const dnBatchPinned = capturedQueries.find((q) => q.includes('greptime_mito_region_count')) || ''
+    expect(dnBatchPinned).toContain('instance="172.31.0.36:4000"')
+    expect(dnBatchPinned).not.toContain('172.31.0.31')
   })
 })

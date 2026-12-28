@@ -3,6 +3,7 @@ import type {
   ClusterScope,
   DetailMetricRow,
   MetasrvData,
+  NodeLifecycle,
   NodeRole,
   RemoteCompactorData,
   RoleHotspotSummary,
@@ -31,10 +32,33 @@ const ROLE_SHORT_PREFIX: Record<NodeRole, string> = {
   STANDALONE: 'node',
 }
 
-function getStaleThresholdSec(role: NodeRole): number | null {
-  if (role === 'FRONTEND') return 55
-  if (role === 'DATANODE' || role === 'FLOWNODE') return 20
-  return null
+/**
+ * Thresholds aligned with GreptimeDB heartbeat constants:
+ * - Datanode / Flownode heartbeat every ~3s (lease ~10s)
+ * - Frontend heartbeats every ~18s (`NodeExpiryListener` retains keys up to 24h)
+ * - Metasrv candidates live in etcd with a 600s lease TTL and `active_time = null`
+ */
+const FRONTEND_SUSPECT_SEC = 55
+const FRONTEND_RETIRED_SEC = 120
+const FRONTEND_SAME_HOST_STALE_SEC = 25
+const DATANODE_SUSPECT_SEC = 20
+const DATANODE_DRAINED_RETIRED_SEC = 35
+const DATANODE_RETIRED_SEC = 90
+const FLOWNODE_SUSPECT_SEC = 20
+const FLOWNODE_RETIRED_SEC = 120
+const METASRV_PROM_SUSPECT_LAG_SEC = 25
+const METASRV_PROM_RETIRED_LAG_SEC = 60
+
+export interface PromDiscoveryContext {
+  selectorByKey: Record<string, string>
+  podByKey: Record<string, string>
+  sampleTsSec: Record<string, number>
+}
+
+export interface ClassifiedRawNode {
+  raw: RawClusterNode
+  lifecycle: NodeLifecycle
+  staleLagSec?: number
 }
 
 export function parseHumanDurationToSec(raw: string): number | null {
@@ -59,7 +83,7 @@ export function parseHumanDurationToSec(raw: string): number | null {
   return matched ? totalSec : null
 }
 
-function hostWithoutPort(addr: string): string {
+export function hostWithoutPort(addr: string): string {
   const trimmed = addr.trim()
   if (!trimmed) return ''
   // IPv6 bracketed address [::1]:4000
@@ -71,42 +95,289 @@ function hostWithoutPort(addr: string): string {
   return colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed
 }
 
-function findNodeMetric<T>(node: RawClusterNode, map: Record<string, T>): { key: string; value: T } | null {
-  const keys = Object.keys(map)
+function pickFreshestKey(keys: string[], sampleTsSec?: Record<string, number>): string {
+  if (keys.length <= 1 || !sampleTsSec) return keys[0]
+  return [...keys].sort((a, b) => (sampleTsSec[b] ?? 0) - (sampleTsSec[a] ?? 0))[0]
+}
+
+/**
+ * Resolve the Prometheus per-node key (typically `instance`, or `pod` when `instance` is absent)
+ * matching a `cluster_info` node. Matches by exact `peer_addr` IP/host BEFORE falling back to
+ * `pod` / `hostname`, and picks the freshest timestamp when multiple IPs share a pod name.
+ */
+export function findNodePromKey(
+  node: RawClusterNode,
+  keys: string[],
+  podByKey?: Record<string, string>,
+  sampleTsSec?: Record<string, number>
+): string | null {
   if (keys.length === 0) return null
 
   const host = node.hostname.trim().toLowerCase()
   const addr = node.addr.trim().toLowerCase()
   const addrHost = hostWithoutPort(addr)
 
-  // 1. Exact match against hostname or peer_addr
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i]
-    const kl = k.toLowerCase()
-    if ((host && kl === host) || (addr && kl === addr)) {
-      return { key: k, value: map[k] }
-    }
+  // 1. Exact match against peer_addr (most specific across IP changes)
+  if (addr) {
+    const exactAddr = keys.find((k) => k.toLowerCase() === addr)
+    if (exactAddr) return exactAddr
   }
-  // 2. Hostname or IP prefix match (ports often differ: peer_addr 4001 vs metrics 4000)
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i]
-    const kl = k.toLowerCase()
-    const kHost = hostWithoutPort(kl)
-    if ((host && kHost === host) || (addrHost && kHost === addrHost)) {
-      return { key: k, value: map[k] }
-    }
+
+  // 2. Host/IP match against instance without port (ports differ: gRPC 4001/3002 vs HTTP 4000)
+  if (addrHost) {
+    const ipMatches = keys.filter((k) => hostWithoutPort(k.toLowerCase()) === addrHost)
+    if (ipMatches.length > 0) return pickFreshestKey(ipMatches, sampleTsSec)
   }
-  // 3. Substring match for K8s FQDN vs short pod name
-  if (host && host.length >= 3) {
-    for (let i = 0; i < keys.length; i += 1) {
-      const k = keys[i]
+
+  // 3. Exact match against hostname or pod label (pick freshest IP if a pod rolled to a new IP)
+  if (host) {
+    const hostMatches = keys.filter((k) => {
       const kl = k.toLowerCase()
-      if (kl.startsWith(`${host}.`) || kl.startsWith(`${host}:`) || host.startsWith(`${kl}.`)) {
-        return { key: k, value: map[k] }
+      const kPod = podByKey?.[k]?.trim().toLowerCase() || ''
+      return kl === host || hostWithoutPort(kl) === host || kPod === host
+    })
+    if (hostMatches.length > 0) return pickFreshestKey(hostMatches, sampleTsSec)
+  }
+
+  // 4. FQDN / prefix fallback (e.g. K8s short pod name vs headless FQDN)
+  if (host && host.length >= 3) {
+    const prefixMatches = keys.filter((k) => {
+      const kl = k.toLowerCase()
+      const kPod = podByKey?.[k]?.trim().toLowerCase() || ''
+      return (
+        kl.startsWith(`${host}.`) ||
+        kl.startsWith(`${host}:`) ||
+        host.startsWith(`${kl}.`) ||
+        (kPod && (kPod.startsWith(`${host}.`) || host.startsWith(`${kPod}.`)))
+      )
+    })
+    if (prefixMatches.length > 0) return pickFreshestKey(prefixMatches, sampleTsSec)
+  }
+
+  return null
+}
+
+function findNodeMetric<T>(
+  node: RawClusterNode,
+  map: Record<string, T>,
+  podByKey?: Record<string, string>,
+  sampleTsSec?: Record<string, number>
+): { key: string; value: T } | null {
+  const key = findNodePromKey(node, Object.keys(map), podByKey, sampleTsSec)
+  return key !== null ? { key, value: map[key] } : null
+}
+
+/**
+ * Classify raw `information_schema.cluster_info` rows into `online`, `suspect`, or `retired`:
+ * - Separates genuine short-term outages (`suspect`) from rolling-upgrade/scale-in zombie rows
+ *   that GreptimeDB retains in memory (24h for Frontend/Flownode, 50–110s for Datanode, 600s in
+ *   etcd for Metasrv candidates).
+ */
+export function classifyRawClusterNodes(
+  rawNodes: RawClusterNode[],
+  promDiscovery?: PromDiscoveryContext
+): ClassifiedRawNode[] {
+  if (rawNodes.length === 0) return []
+
+  const discoveryKeys = promDiscovery ? Object.keys(promDiscovery.selectorByKey) : []
+  const podByKey = promDiscovery?.podByKey
+  const sampleTsSec = promDiscovery?.sampleTsSec
+
+  const activeSecByIdx = rawNodes.map((n) => parseHumanDurationToSec(n.activeTime))
+  const uptimeSecByIdx = rawNodes.map((n) => parseHumanDurationToSec(n.uptime))
+  const promKeyByIdx = rawNodes.map((n) =>
+    discoveryKeys.length > 0 ? findNodePromKey(n, discoveryKeys, podByKey, sampleTsSec) : null
+  )
+  const promTsByIdx = promKeyByIdx.map((k) => (k !== null && sampleTsSec?.[k] !== undefined ? sampleTsSec[k] : null))
+
+  // Compute global fresh PromQL reference per role so stale/unscraped remnants are detected cleanly
+  let maxPromTsGlobal: number | null = null
+  let maxMetaPromTs: number | null = null
+  let hasAnyMetaPromMatch = false
+  rawNodes.forEach((n, i) => {
+    const ts = promTsByIdx[i]
+    if (ts !== null) {
+      maxPromTsGlobal = maxPromTsGlobal === null ? ts : Math.max(maxPromTsGlobal, ts)
+      if (n.role === 'METASRV') {
+        maxMetaPromTs = maxMetaPromTs === null ? ts : Math.max(maxMetaPromTs, ts)
       }
     }
+    if (n.role === 'METASRV' && promKeyByIdx[i] !== null) {
+      hasAnyMetaPromMatch = true
+    }
+  })
+
+  const isClearlyOnline = (n: RawClusterNode, idx: number): boolean => {
+    const sec = activeSecByIdx[idx]
+    if (n.role === 'FRONTEND') return sec === null || sec <= FRONTEND_SUSPECT_SEC
+    if (n.role === 'DATANODE') return sec === null || sec <= DATANODE_SUSPECT_SEC
+    if (n.role === 'FLOWNODE') return sec === null || sec <= FLOWNODE_SUSPECT_SEC
+    if (n.role === 'METASRV') return n.isLeader
+    return true
   }
-  return null
+
+  const onlineIndicesByRole = new Map<NodeRole, number[]>()
+  rawNodes.forEach((n, i) => {
+    if (isClearlyOnline(n, i)) {
+      const list = onlineIndicesByRole.get(n.role) || []
+      list.push(i)
+      onlineIndicesByRole.set(n.role, list)
+    }
+  })
+
+  const hasNewerOnlineSameHost = (n: RawClusterNode, idx: number, roleOnline: number[]): boolean => {
+    const host = n.hostname.trim().toLowerCase()
+    if (!host) return false
+    const myActive = activeSecByIdx[idx] ?? 0
+    return roleOnline.some((otherIdx) => {
+      if (otherIdx === idx) return false
+      const other = rawNodes[otherIdx]
+      if (other.hostname.trim().toLowerCase() !== host) return false
+      if (other.addr === n.addr) return false
+      const otherActive = activeSecByIdx[otherIdx] ?? 0
+      return otherActive < myActive
+    })
+  }
+
+  const hasRollingReplacement = (n: RawClusterNode, idx: number, roleOnline: number[]): boolean => {
+    const myActive = activeSecByIdx[idx]
+    if (myActive === null) return false
+    return roleOnline.some((otherIdx) => {
+      if (otherIdx === idx) return false
+      const other = rawNodes[otherIdx]
+      const otherUptime = uptimeSecByIdx[otherIdx]
+      const versionChanged = Boolean(n.version && other.version && other.version !== n.version)
+      const startedRecently = otherUptime !== null && otherUptime <= myActive + 180
+      return versionChanged || startedRecently
+    })
+  }
+
+  const isPromStaleOrMissing = (idx: number, refTs: number | null, lagSec: number): boolean => {
+    if (discoveryKeys.length === 0) return false
+    const k = promKeyByIdx[idx]
+    if (k === null) return true
+    const ts = promTsByIdx[idx]
+    if (refTs !== null && ts !== null) {
+      return refTs - ts > lagSec
+    }
+    return false
+  }
+
+  return rawNodes.map((n, idx) => {
+    const activeSec = activeSecByIdx[idx]
+    const roleOnline = onlineIndicesByRole.get(n.role) || []
+    const otherOnlineCount = roleOnline.filter((i) => i !== idx).length
+
+    if (n.role === 'STANDALONE') {
+      return { raw: n, lifecycle: 'online' as NodeLifecycle }
+    }
+
+    if (n.role === 'FRONTEND') {
+      if (activeSec !== null && activeSec > FRONTEND_SUSPECT_SEC) {
+        if (otherOnlineCount > 0) {
+          if (
+            hasNewerOnlineSameHost(n, idx, roleOnline) ||
+            hasRollingReplacement(n, idx, roleOnline) ||
+            activeSec > FRONTEND_RETIRED_SEC
+          ) {
+            return { raw: n, lifecycle: 'retired' as NodeLifecycle }
+          }
+        }
+        return { raw: n, lifecycle: 'suspect' as NodeLifecycle }
+      }
+      // Same-hostname IP change right after restart (before crossing 55s heartbeat threshold)
+      if (
+        activeSec !== null &&
+        activeSec > FRONTEND_SAME_HOST_STALE_SEC &&
+        hasNewerOnlineSameHost(n, idx, roleOnline) &&
+        isPromStaleOrMissing(idx, maxPromTsGlobal, 20)
+      ) {
+        return { raw: n, lifecycle: 'retired' as NodeLifecycle }
+      }
+      return { raw: n, lifecycle: 'online' as NodeLifecycle }
+    }
+
+    if (n.role === 'DATANODE') {
+      if (activeSec !== null && activeSec > DATANODE_SUSPECT_SEC) {
+        if (otherOnlineCount > 0) {
+          const isDrained = (n.leaderRegions ?? 0) === 0 && (n.followerRegions ?? 0) === 0
+          if (activeSec > DATANODE_RETIRED_SEC || (isDrained && activeSec > DATANODE_DRAINED_RETIRED_SEC)) {
+            return { raw: n, lifecycle: 'retired' as NodeLifecycle }
+          }
+        }
+        return { raw: n, lifecycle: 'suspect' as NodeLifecycle }
+      }
+      return { raw: n, lifecycle: 'online' as NodeLifecycle }
+    }
+
+    if (n.role === 'FLOWNODE') {
+      if (activeSec !== null && activeSec > FLOWNODE_SUSPECT_SEC) {
+        if (
+          activeSec > FLOWNODE_RETIRED_SEC ||
+          (otherOnlineCount > 0 &&
+            (hasNewerOnlineSameHost(n, idx, roleOnline) || hasRollingReplacement(n, idx, roleOnline)))
+        ) {
+          return { raw: n, lifecycle: 'retired' as NodeLifecycle }
+        }
+        return { raw: n, lifecycle: 'suspect' as NodeLifecycle }
+      }
+      return { raw: n, lifecycle: 'online' as NodeLifecycle }
+    }
+
+    // METASRV: `active_time` is always null; cross-check against PromQL scrape timestamps
+    // to detect dead etcd candidates lingering up to their 600s lease TTL.
+    if (n.role === 'METASRV') {
+      if (n.isLeader) {
+        return { raw: n, lifecycle: 'online' as NodeLifecycle }
+      }
+      const hasLeader = rawNodes.some((other) => other.role === 'METASRV' && other.isLeader)
+      const myUptime = uptimeSecByIdx[idx]
+      const isWarmEnough = myUptime === null || myUptime >= 90
+      if (hasLeader && hasAnyMetaPromMatch && maxMetaPromTs !== null) {
+        const myKey = promKeyByIdx[idx]
+        if (myKey === null) {
+          if (isWarmEnough) {
+            return { raw: n, lifecycle: 'retired' as NodeLifecycle }
+          }
+          return { raw: n, lifecycle: 'online' as NodeLifecycle }
+        }
+        const myTs = promTsByIdx[idx]
+        if (myTs !== null) {
+          const lag = maxMetaPromTs - myTs
+          if (lag > METASRV_PROM_RETIRED_LAG_SEC) {
+            return { raw: n, lifecycle: 'retired' as NodeLifecycle, staleLagSec: lag }
+          }
+          if (lag > METASRV_PROM_SUSPECT_LAG_SEC) {
+            return { raw: n, lifecycle: 'suspect' as NodeLifecycle, staleLagSec: lag }
+          }
+        }
+      }
+      return { raw: n, lifecycle: 'online' as NodeLifecycle }
+    }
+
+    return { raw: n, lifecycle: 'online' as NodeLifecycle }
+  })
+}
+
+/**
+ * Assign deterministic, human-readable node IDs to a set of nodes.
+ * Computing duplicates strictly within active nodes ensures a retired same-hostname
+ * pod never forces its live replacement to degrade from hostname to raw IP:port.
+ */
+export function assignNodeIds(nodes: RawClusterNode[]): string[] {
+  const hostCounts = new Map<string, number>()
+  nodes.forEach((n) => {
+    const h = n.hostname.trim()
+    if (h) hostCounts.set(h, (hostCounts.get(h) || 0) + 1)
+  })
+  return nodes.map((n, idx) => {
+    const roleShort = ROLE_SHORT_PREFIX[n.role] || 'node'
+    const baseHost = n.hostname.trim()
+    if (baseHost && (hostCounts.get(baseHost) || 0) === 1) {
+      return baseHost
+    }
+    return n.addr || `${roleShort}-${n.peerId ?? idx}`
+  })
 }
 
 export function makeEmptyHotspot(): RoleHotspotSummary {
@@ -171,106 +442,60 @@ export function computeRoleHotspot(nodes: ClusterNodeSummary[]): RoleHotspotSumm
   }
 }
 
-export function buildClusterNodes(
-  rawNodes: RawClusterNode[],
+function buildSingleClusterNode(
+  item: ClassifiedRawNode,
+  id: string,
   t: TelemetryMetrics,
   wbLimitBytes: number | null
-): ClusterNodeSummary[] {
-  if (rawNodes.length === 0) return []
+): ClusterNodeSummary {
+  const { raw: n, lifecycle, staleLagSec } = item
+  const baseHost = n.hostname.trim()
+  const podByKey = t.perNodePodByKey
+  const sampleTsSec = t.perNodeSampleTsSec
 
-  // Count duplicate hostnames so local multi-node clusters get unique node IDs
-  const hostCounts = new Map<string, number>()
-  rawNodes.forEach((n) => {
-    const h = n.hostname.trim()
-    if (h) hostCounts.set(h, (hostCounts.get(h) || 0) + 1)
-  })
+  const cpuPct =
+    n.cpuUsedMillicores !== null && n.cpuTotalMillicores && n.cpuTotalMillicores > 0
+      ? Math.min(100, (n.cpuUsedMillicores / n.cpuTotalMillicores) * 100)
+      : null
+  const memPct =
+    n.memUsedBytes !== null && n.memTotalBytes && n.memTotalBytes > 0
+      ? Math.min(100, (n.memUsedBytes / n.memTotalBytes) * 100)
+      : null
 
-  return rawNodes.map((n, idx) => {
-    const roleShort = ROLE_SHORT_PREFIX[n.role] || 'node'
-    const baseHost = n.hostname.trim()
-    let id = baseHost || n.addr || `${roleShort}-${n.peerId ?? idx}`
-    if (baseHost && (hostCounts.get(baseHost) || 0) > 1) {
-      id = n.addr || `${roleShort}-${n.peerId ?? idx}`
-    }
+  const wbMatch = n.role === 'DATANODE' ? findNodeMetric(n, t.perNodeWriteBufferBytes, podByKey, sampleTsSec) : null
+  const stallMatch = n.role === 'DATANODE' ? findNodeMetric(n, t.perNodeStalling, podByKey, sampleTsSec) : null
+  const waitMatch = n.role === 'DATANODE' ? findNodeMetric(n, t.perNodeMaxWorkerWaitMs, podByKey, sampleTsSec) : null
+  const reqMemMatch = n.role === 'FRONTEND' ? findNodeMetric(n, t.perNodeReqMemPct, podByKey, sampleTsSec) : null
+  const errMatch = findNodeMetric(n, t.perNodeErrorRate, podByKey, sampleTsSec)
 
-    const cpuPct =
-      n.cpuUsedMillicores !== null && n.cpuTotalMillicores && n.cpuTotalMillicores > 0
-        ? Math.min(100, (n.cpuUsedMillicores / n.cpuTotalMillicores) * 100)
-        : null
-    const memPct =
-      n.memUsedBytes !== null && n.memTotalBytes && n.memTotalBytes > 0
-        ? Math.min(100, (n.memUsedBytes / n.memTotalBytes) * 100)
-        : null
+  const selectorMatch = findNodeMetric(n, t.perNodePromSelector, podByKey, sampleTsSec)
+  const matchedPromKey =
+    selectorMatch?.key || wbMatch?.key || stallMatch?.key || waitMatch?.key || reqMemMatch?.key || errMatch?.key || ''
+  const promMatch =
+    selectorMatch?.value ||
+    (matchedPromKey && t.perNodePromSelector[matchedPromKey]) ||
+    matchedPromKey ||
+    hostWithoutPort(n.addr) ||
+    baseHost ||
+    n.addr
 
-    const wbMatch = n.role === 'DATANODE' ? findNodeMetric(n, t.perNodeWriteBufferBytes) : null
-    const stallMatch = n.role === 'DATANODE' ? findNodeMetric(n, t.perNodeStalling) : null
-    const waitMatch = n.role === 'DATANODE' ? findNodeMetric(n, t.perNodeMaxWorkerWaitMs) : null
-    const reqMemMatch = n.role === 'FRONTEND' ? findNodeMetric(n, t.perNodeReqMemPct) : null
-    const errMatch = findNodeMetric(n, t.perNodeErrorRate)
+  const writeBufferBytes = wbMatch?.value ?? null
+  const writeBufferPct =
+    writeBufferBytes !== null && wbLimitBytes && wbLimitBytes > 0
+      ? Math.min(100, (writeBufferBytes / wbLimitBytes) * 100)
+      : null
+  const stallingCount = stallMatch?.value ? Math.round(stallMatch.value) : 0
+  const reqMemPct = reqMemMatch?.value ?? null
+  const errorRate = errMatch?.value ?? null
+  const workerWaitMs = waitMatch?.value ?? null
 
-    const selectorMatch = findNodeMetric(n, t.perNodePromSelector)
-    const matchedPromKey =
-      wbMatch?.key || stallMatch?.key || waitMatch?.key || reqMemMatch?.key || errMatch?.key || selectorMatch?.key || ''
-    const promMatch =
-      selectorMatch?.value ||
-      (matchedPromKey && t.perNodePromSelector[matchedPromKey]) ||
-      matchedPromKey ||
-      baseHost ||
-      hostWithoutPort(n.addr) ||
-      n.addr
-
-    const writeBufferBytes = wbMatch?.value ?? null
-    const writeBufferPct =
-      writeBufferBytes !== null && wbLimitBytes && wbLimitBytes > 0
-        ? Math.min(100, (writeBufferBytes / wbLimitBytes) * 100)
-        : null
-    const stallingCount = stallMatch?.value ? Math.round(stallMatch.value) : 0
-    const reqMemPct = reqMemMatch?.value ?? null
-    const errorRate = errMatch?.value ?? null
-    const workerWaitMs = waitMatch?.value ?? null
-
-    // Anti-averaging node health level + primary cause label
-    const candidates: Array<{ level: WatermarkLevel; reason: string }> = []
-    // Detect stale/offline nodes whose last heartbeat (`active_time`) exceeded threshold.
-    // Datanode/Flownode heartbeat every ~3s; Frontend heartbeats every ~18s.
-    const activeSec = parseHumanDurationToSec(n.activeTime)
-    const staleThresholdSec = getStaleThresholdSec(n.role)
-    if (activeSec !== null && staleThresholdSec !== null && activeSec > staleThresholdSec) {
-      candidates.push({ level: 5, reason: `Offline (${n.activeTime.trim()})` })
+  if (lifecycle === 'retired') {
+    let retiredReason = 'Retired'
+    if (n.activeTime.trim()) {
+      retiredReason = `Retired (${n.activeTime.trim()})`
+    } else if (staleLagSec !== undefined) {
+      retiredReason = `Retired (${Math.round(staleLagSec)}s)`
     }
-    if (stallingCount > 0) {
-      candidates.push({ level: 5, reason: `Stall ${stallingCount}` })
-    }
-    if (errorRate !== null && errorRate > 0) {
-      candidates.push({ level: getErrorLevel(errorRate, 1), reason: `Err ${formatRate(errorRate)}` })
-    }
-    if (writeBufferPct !== null) {
-      candidates.push({ level: getLevelHigherWorse(writeBufferPct), reason: `WB ${writeBufferPct.toFixed(0)}%` })
-    }
-    if (reqMemPct !== null) {
-      candidates.push({ level: getLevelHigherWorse(reqMemPct), reason: `ReqMem ${reqMemPct.toFixed(0)}%` })
-    }
-    if (workerWaitMs !== null && workerWaitMs > 0) {
-      candidates.push({
-        level: getLatencyLevel(workerWaitMs, { normal: 4, warn: 15, high: 35, critical: 80 }),
-        reason: `Wait ${formatDurationMs(workerWaitMs)}`,
-      })
-    }
-    if (cpuPct !== null) {
-      candidates.push({ level: getLevelHigherWorse(cpuPct), reason: `CPU ${cpuPct.toFixed(0)}%` })
-    }
-    if (memPct !== null) {
-      candidates.push({ level: getLevelHigherWorse(memPct), reason: `Mem ${memPct.toFixed(0)}%` })
-    }
-
-    let level: WatermarkLevel = 1
-    let worstReason = 'Healthy'
-    if (candidates.length > 0) {
-      candidates.sort((a, b) => b.level - a.level)
-      level = candidates[0].level === 0 ? 1 : candidates[0].level
-      worstReason = candidates[0].reason
-    }
-
     return {
       id,
       peerId: n.peerId,
@@ -278,10 +503,11 @@ export function buildClusterNodes(
       hostname: n.hostname,
       addr: n.addr,
       promMatch,
+      lifecycle,
       version: n.version,
       uptime: n.uptime,
       activeTime: n.activeTime,
-      isLeader: n.isLeader,
+      isLeader: false,
       cpuPct,
       memUsedBytes: n.memUsedBytes,
       memTotalBytes: n.memTotalBytes,
@@ -294,10 +520,121 @@ export function buildClusterNodes(
       reqMemPct,
       stallingCount,
       errorRate,
-      level,
-      worstReason,
+      level: 0,
+      worstReason: retiredReason,
     }
+  }
+
+  // Anti-averaging node health level + primary cause label
+  const candidates: Array<{ level: WatermarkLevel; reason: string }> = []
+  if (lifecycle === 'suspect') {
+    if (n.role === 'METASRV' && staleLagSec !== undefined) {
+      candidates.push({ level: 4, reason: `Stale (${Math.round(staleLagSec)}s)` })
+    } else {
+      candidates.push({ level: 5, reason: `Offline (${n.activeTime.trim() || 'stale'})` })
+    }
+  }
+  if (stallingCount > 0) {
+    candidates.push({ level: 5, reason: `Stall ${stallingCount}` })
+  }
+  if (errorRate !== null && errorRate > 0) {
+    candidates.push({ level: getErrorLevel(errorRate, 1), reason: `Err ${formatRate(errorRate)}` })
+  }
+  if (writeBufferPct !== null) {
+    candidates.push({ level: getLevelHigherWorse(writeBufferPct), reason: `WB ${writeBufferPct.toFixed(0)}%` })
+  }
+  if (reqMemPct !== null) {
+    candidates.push({ level: getLevelHigherWorse(reqMemPct), reason: `ReqMem ${reqMemPct.toFixed(0)}%` })
+  }
+  if (workerWaitMs !== null && workerWaitMs > 0) {
+    candidates.push({
+      level: getLatencyLevel(workerWaitMs, { normal: 4, warn: 15, high: 35, critical: 80 }),
+      reason: `Wait ${formatDurationMs(workerWaitMs)}`,
+    })
+  }
+  if (cpuPct !== null) {
+    candidates.push({ level: getLevelHigherWorse(cpuPct), reason: `CPU ${cpuPct.toFixed(0)}%` })
+  }
+  if (memPct !== null) {
+    candidates.push({ level: getLevelHigherWorse(memPct), reason: `Mem ${memPct.toFixed(0)}%` })
+  }
+
+  let level: WatermarkLevel = 1
+  let worstReason = 'Healthy'
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => b.level - a.level)
+    level = candidates[0].level === 0 ? 1 : candidates[0].level
+    worstReason = candidates[0].reason
+  }
+
+  return {
+    id,
+    peerId: n.peerId,
+    role: n.role,
+    hostname: n.hostname,
+    addr: n.addr,
+    promMatch,
+    lifecycle,
+    version: n.version,
+    uptime: n.uptime,
+    activeTime: n.activeTime,
+    isLeader: n.isLeader,
+    cpuPct,
+    memUsedBytes: n.memUsedBytes,
+    memTotalBytes: n.memTotalBytes,
+    memPct,
+    leaderRegions: n.leaderRegions,
+    followerRegions: n.followerRegions,
+    workloads: n.workloads,
+    writeBufferBytes,
+    writeBufferPct,
+    reqMemPct,
+    stallingCount,
+    errorRate,
+    level,
+    worstReason,
+  }
+}
+
+export function buildClusterNodePartitions(
+  rawNodes: RawClusterNode[],
+  t: TelemetryMetrics,
+  wbLimitBytes: number | null
+): { activeNodes: ClusterNodeSummary[]; retiredNodes: ClusterNodeSummary[] } {
+  if (rawNodes.length === 0) return { activeNodes: [], retiredNodes: [] }
+
+  const discovery: PromDiscoveryContext = {
+    selectorByKey: t.perNodePromSelector,
+    podByKey: t.perNodePodByKey,
+    sampleTsSec: t.perNodeSampleTsSec,
+  }
+  const classified = classifyRawClusterNodes(rawNodes, discovery)
+  const activeClassified = classified.filter((c) => c.lifecycle !== 'retired')
+  const retiredClassified = classified.filter((c) => c.lifecycle === 'retired')
+
+  const activeIds = assignNodeIds(activeClassified.map((c) => c.raw))
+  const activeIdSet = new Set(activeIds)
+
+  const activeNodes = activeClassified.map((item, i) => buildSingleClusterNode(item, activeIds[i], t, wbLimitBytes))
+  const retiredNodes = retiredClassified.map((item, i) => {
+    const baseHost = item.raw.hostname.trim()
+    let id = item.raw.addr || baseHost || `${ROLE_SHORT_PREFIX[item.raw.role] || 'node'}-${item.raw.peerId ?? i}`
+    if (baseHost && !activeIdSet.has(baseHost) && item.raw.addr) {
+      id = `${baseHost} (${item.raw.addr})`
+    }
+    return buildSingleClusterNode(item, id, t, wbLimitBytes)
   })
+
+  return { activeNodes, retiredNodes }
+}
+
+/** Backwards-compatible wrapper returning active cluster nodes. */
+export function buildClusterNodes(
+  rawNodes: RawClusterNode[],
+  t: TelemetryMetrics,
+  wbLimitBytes: number | null
+): ClusterNodeSummary[] {
+  return buildClusterNodePartitions(rawNodes, t, wbLimitBytes).activeNodes
 }
 
 function computeM1Level(

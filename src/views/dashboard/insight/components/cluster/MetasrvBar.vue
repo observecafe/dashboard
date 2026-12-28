@@ -41,6 +41,15 @@
       </div>
 
       <div class="metasrv-body">
+        <div v-if="pinnedNodeId" class="scope-banner scope-banner--pinned tabular" style="margin-bottom: 8px">
+          <span class="scope-banner__text">
+            <span>{{ $t('insight.cluster.pinnedBadge', { node: pinnedNodeId }) }}</span>
+            <span v-if="pinnedNodeMeta" class="scope-banner__sub">{{ pinnedNodeMeta }}</span>
+          </span>
+          <button type="button" class="scope-banner__btn" @click="$emit('pin', null)">
+            × {{ $t('insight.cluster.backToAll') }}
+          </button>
+        </div>
         <div class="metasrv-grid">
           <!-- M1 Leader & Topology -->
           <SubModuleCard
@@ -210,6 +219,7 @@
 </template>
 
 <script setup lang="ts">
+  import { computed } from 'vue'
   import type { ClusterNodeSummary, MetasrvData, NodeRole } from '../../types'
   import {
     formatCompactNumber,
@@ -222,7 +232,7 @@
   import WatermarkBar from '../primitives/WatermarkBar.vue'
   import NodeHeatStrip from './NodeHeatStrip.vue'
 
-  defineProps<{
+  const props = defineProps<{
     data: MetasrvData
     nodes: ClusterNodeSummary[]
     pinnedNodeId: string | null
@@ -238,6 +248,18 @@
     (e: 'pin', nodeId: string | null): void
     (e: 'openMatrix', role: NodeRole): void
   }>()
+
+  const pinnedNodeMeta = computed(() => {
+    if (!props.pinnedNodeId) return ''
+    const node = props.nodes.find((n) => n.id === props.pinnedNodeId)
+    if (!node) return ''
+    const parts: string[] = []
+    if (node.isLeader) parts.push('Leader')
+    if (node.version) parts.push(`v${node.version}`)
+    if (node.cpuPct !== null) parts.push(`CPU ${formatPercent(node.cpuPct, 0)}`)
+    if (node.memPct !== null) parts.push(`Mem ${formatPercent(node.memPct, 0)}`)
+    return parts.join(' · ')
+  })
 </script>
 
 <style scoped lang="less">

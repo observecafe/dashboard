@@ -415,6 +415,128 @@ describe('buildInsightSnapshot (Cluster multi-node mode)', () => {
     expect(snap.datanode.level).toBe(5)
     expect(snap.alerts.some((a) => a.label.includes('dn-2') && a.label.includes('Offline'))).toBe(true)
   })
+
+  it('retires replaced/scaled-in Frontend zombies, preserves clean same-hostname IDs, and tracks rolling versions', () => {
+    const info = makeClusterInfo()
+    // Add a replaced Frontend (K8s Deployment fe-1 -> fe-1-v2) and same-hostname IP replacement (fe-0 .20 -> .27)
+    const oldFe1 = info.nodes.find((n) => n.hostname === 'fe-1')
+    const oldFe0 = info.nodes.find((n) => n.hostname === 'fe-0')
+    expect(oldFe1).toBeDefined()
+    expect(oldFe0).toBeDefined()
+    if (!oldFe1 || !oldFe0) return
+    oldFe1.activeTime = '1m 38s'
+    oldFe1.version = '1.4.0-beta.2'
+    oldFe1.memUsedBytes = 500 * 1024 * 1024
+
+    oldFe0.activeTime = '1m 50s'
+    oldFe0.version = '1.4.0-beta.2'
+
+    info.nodes.push(
+      makeRawNode({
+        peerId: -1,
+        role: 'FRONTEND',
+        hostname: 'fe-1-v2',
+        addr: '10.0.1.26:4001',
+        version: '1.4.0-beta.3',
+        uptime: '1m 34s',
+        activeTime: '4s',
+      }),
+      makeRawNode({
+        peerId: -1,
+        role: 'FRONTEND',
+        hostname: 'fe-0',
+        addr: '10.0.1.27:4001',
+        version: '1.4.0-beta.3',
+        uptime: '1m 33s',
+        activeTime: '3s',
+      })
+    )
+    info.nodeCount = info.nodes.length
+
+    const snap = buildInsightSnapshot({
+      telemetry: createEmptyTelemetry(),
+      info,
+      limits: {
+        writeBufferMB: null,
+        queryMemoryMB: null,
+        scanMemoryMB: null,
+        writeCacheGB: null,
+        storageQuotaGB: null,
+      },
+      activeSource: 'promql',
+      metricsDb: 'greptime_metrics',
+      sampleCount: 0,
+      isSamplingRates: false,
+    })
+
+    // Only the 2 live Frontends remain active; dead fe-1 & old fe-0 move to retiredNodes without raising Critical alerts
+    expect(snap.cluster.frontends.map((n) => n.id).sort()).toEqual(['fe-0', 'fe-1-v2'])
+    expect(snap.cluster.frontends.find((n) => n.id === 'fe-0')?.addr).toBe('10.0.1.27:4001')
+    expect(snap.cluster.retiredNodes.filter((n) => n.role === 'FRONTEND')).toHaveLength(2)
+    expect(snap.frontend.level).toBeLessThan(3)
+    expect(snap.cluster.metasrv.m1.frontendCount).toBe(2)
+    // Active rolling versions detected across cluster (excluding retired 1.4.0-beta.2 zombies)
+    expect(snap.cluster.versions).toEqual(['1.4.0', '1.4.0-beta.3'])
+  })
+
+  it('retires dead Metasrv etcd candidates (600s lease) via PromQL sample timestamp lag without retiring fresh peers', () => {
+    const info = makeClusterInfo()
+    const ms0 = info.nodes.find((n) => n.hostname === 'ms-0')
+    const ms1 = info.nodes.find((n) => n.hostname === 'ms-1')
+    const ms2 = info.nodes.find((n) => n.hostname === 'ms-2')
+    expect(ms0 && ms1 && ms2).toBeTruthy()
+    if (!ms0 || !ms1 || !ms2) return
+    ms0.isLeader = false
+    ms0.uptime = '11m 5s'
+    ms1.isLeader = false
+    ms1.uptime = '11m 5s'
+    ms2.isLeader = true
+    ms2.uptime = '2m 10s'
+    // Brand-new Metasrv peer ms-3 that hasn't been scraped yet
+    info.nodes.push(
+      makeRawNode({
+        peerId: 3,
+        role: 'METASRV',
+        hostname: 'ms-3',
+        addr: '10.0.0.4:3002',
+        uptime: '12s',
+        isLeader: false,
+      })
+    )
+
+    const nowSec = 1_798_461_500
+    const t = createEmptyTelemetry()
+    t.perNodePromSelector = {
+      '10.0.0.1:4000': 'instance=10.0.0.1:4000',
+      '10.0.0.2:4000': 'instance=10.0.0.2:4000',
+      '10.0.0.3:4000': 'instance=10.0.0.3:4000',
+    }
+    t.perNodeSampleTsSec = {
+      '10.0.0.1:4000': nowSec - 120, // dead ms-0 lagging 120s behind leader
+      '10.0.0.2:4000': nowSec - 3, // healthy ms-1
+      '10.0.0.3:4000': nowSec - 2, // leader ms-2
+    }
+
+    const snap = buildInsightSnapshot({
+      telemetry: t,
+      info,
+      limits: {
+        writeBufferMB: null,
+        queryMemoryMB: null,
+        scanMemoryMB: null,
+        writeCacheGB: null,
+        storageQuotaGB: null,
+      },
+      activeSource: 'promql',
+      metricsDb: 'greptime_metrics',
+      sampleCount: 0,
+      isSamplingRates: false,
+    })
+
+    // Dead ms-0 retired; healthy ms-1, leader ms-2, and freshly-started ms-3 stay active
+    expect(snap.cluster.metasrvs.map((n) => n.id).sort()).toEqual(['ms-1', 'ms-2', 'ms-3'])
+    expect(snap.cluster.retiredNodes.some((n) => n.addr === '10.0.0.1:3002')).toBe(true)
+  })
 })
 
 describe('buildNodeMatcherFragment', () => {

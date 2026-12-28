@@ -167,6 +167,9 @@ export default {
   'insight.cluster.healthyRest': '+{count} 正常',
   'insight.cluster.compareNodes': '比較',
   'insight.cluster.pinnedBadge': 'ノード固定: {node}',
+  'insight.cluster.pinAutoReset':
+    '固定中のノード {node} は非アクティブになったため、自動的に全ノード表示へ切り替えました。',
+  'insight.cluster.rollingBadge': 'ローリング更新中',
   'insight.cluster.backToAll': 'すべてに戻る',
   'insight.cluster.hotspotPrefix': 'ホットスポット（最悪ノード）: {node}',
   'insight.cluster.clusterAvg': 'クラスタ平均 {avg}',
@@ -188,6 +191,7 @@ export default {
   'insight.card.remoteCompactor': 'REMOTE COMPACTOR',
   'insight.matrix.title': '{role} ノード比較（{count}）',
   'insight.matrix.node': 'ノード',
+  'insight.matrix.version': 'バージョン',
   'insight.matrix.status': '状態',
   'insight.matrix.cpu': 'CPU',
   'insight.matrix.memory': 'メモリ',
@@ -198,4 +202,5 @@ export default {
   'insight.matrix.action': 'フォーカス',
   'insight.matrix.pin': '固定',
   'insight.matrix.pinned': '固定中',
+  'insight.matrix.retiredToggle': '最近退役・置換されたノード ({count})',
 }

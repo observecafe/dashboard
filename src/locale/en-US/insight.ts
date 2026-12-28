@@ -167,6 +167,8 @@ export default {
   'insight.cluster.healthyRest': '+{count} healthy',
   'insight.cluster.compareNodes': 'Compare',
   'insight.cluster.pinnedBadge': 'Pinned: {node}',
+  'insight.cluster.pinAutoReset': 'Pinned node {node} is no longer active; automatically switched back to All.',
+  'insight.cluster.rollingBadge': 'Rolling',
   'insight.cluster.backToAll': 'Back to All',
   'insight.cluster.hotspotPrefix': 'Hotspot (worst node): {node}',
   'insight.cluster.clusterAvg': 'cluster avg {avg}',
@@ -188,6 +190,7 @@ export default {
   'insight.card.remoteCompactor': 'REMOTE COMPACTOR',
   'insight.matrix.title': '{role} Node Comparison ({count})',
   'insight.matrix.node': 'Node',
+  'insight.matrix.version': 'Version',
   'insight.matrix.status': 'Status',
   'insight.matrix.cpu': 'CPU',
   'insight.matrix.memory': 'Memory',
@@ -198,4 +201,5 @@ export default {
   'insight.matrix.action': 'Focus',
   'insight.matrix.pin': 'Pin',
   'insight.matrix.pinned': 'Pinned',
+  'insight.matrix.retiredToggle': 'Recently retired / replaced nodes ({count})',
 }

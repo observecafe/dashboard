@@ -388,9 +388,9 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
     if (cols.length > 0) {
       tasks.push(
         runInsightSQL(`SELECT ${cols.join(', ')} FROM information_schema.process_list LIMIT 20`).then(
-          ({ ok, data: res }) => {
+          ({ ok, data: res, unsupported }) => {
             if (!ok) {
-              markTableUnsupported(cache, 'process_list')
+              if (unsupported) markTableUnsupported(cache, 'process_list')
               return
             }
             if (!res) return
@@ -418,9 +418,9 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
     tasks.push(
       runInsightSQL(
         `SELECT COUNT(*) FROM information_schema.procedure_info WHERE UPPER(status) IN ('RUNNING','RETRYING')`
-      ).then(({ ok, data: res }) => {
+      ).then(({ ok, data: res, unsupported }) => {
         if (!ok) {
-          markTableUnsupported(cache, 'procedure_info')
+          if (unsupported) markTableUnsupported(cache, 'procedure_info')
           return
         }
         if (res?.rows?.[0]) data.activeProcedures = toNumber(res.rows[0][0])
@@ -431,9 +431,9 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
   // 6. flows
   if (hasTable(cache, 'flows')) {
     tasks.push(
-      runInsightSQL(`SELECT COUNT(*) FROM information_schema.flows`).then(({ ok, data: res }) => {
+      runInsightSQL(`SELECT COUNT(*) FROM information_schema.flows`).then(({ ok, data: res, unsupported }) => {
         if (!ok) {
-          markTableUnsupported(cache, 'flows')
+          if (unsupported) markTableUnsupported(cache, 'flows')
           return
         }
         if (res?.rows?.[0]) data.flowsCount = toNumber(res.rows[0][0])
@@ -444,13 +444,15 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
   // 7. compaction_tasks (newer GreptimeDB versions)
   if (hasTable(cache, 'compaction_tasks')) {
     tasks.push(
-      runInsightSQL(`SELECT COUNT(*) FROM information_schema.compaction_tasks`).then(({ ok, data: res }) => {
-        if (!ok) {
-          markTableUnsupported(cache, 'compaction_tasks')
-          return
+      runInsightSQL(`SELECT COUNT(*) FROM information_schema.compaction_tasks`).then(
+        ({ ok, data: res, unsupported }) => {
+          if (!ok) {
+            if (unsupported) markTableUnsupported(cache, 'compaction_tasks')
+            return
+          }
+          if (res?.rows?.[0]) data.compactionTasksCount = toNumber(res.rows[0][0])
         }
-        if (res?.rows?.[0]) data.compactionTasksCount = toNumber(res.rows[0][0])
-      })
+      )
     )
   }
 

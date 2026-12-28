@@ -4,6 +4,8 @@ export type DeployMode = 'standalone' | 'cluster'
 
 export type NodeRole = 'STANDALONE' | 'FRONTEND' | 'DATANODE' | 'METASRV' | 'FLOWNODE'
 
+export type NodeLifecycle = 'online' | 'suspect' | 'retired'
+
 export type DataSourceMode = 'auto' | 'metrics' | 'promql'
 
 export type ActiveSourceKind = 'metrics' | 'promql' | 'sql_only'
@@ -22,6 +24,8 @@ export interface ClusterNodeSummary {
   addr: string
   /** Matched Prometheus label selector value (`instance` or `pod`) used when pinning */
   promMatch: string
+  /** Lifecycle classification separating active nodes from stale/retired rolling-upgrade remnants */
+  lifecycle: NodeLifecycle
   version: string
   uptime: string
   activeTime: string
@@ -483,10 +487,13 @@ export interface InsightSnapshot {
   /** Multi-node cluster state (populated in cluster mode; empty/inactive in standalone) */
   cluster: {
     nodes: ClusterNodeSummary[]
+    retiredNodes: ClusterNodeSummary[]
     frontends: ClusterNodeSummary[]
     datanodes: ClusterNodeSummary[]
     metasrvs: ClusterNodeSummary[]
     flownodes: ClusterNodeSummary[]
+    /** Distinct GreptimeDB versions observed across active nodes (length > 1 during rolling upgrade) */
+    versions: string[]
     scope: ClusterScope
     metasrv: MetasrvData
     remoteCompactor: RemoteCompactorData

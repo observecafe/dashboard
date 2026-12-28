@@ -92,6 +92,10 @@
       {{ $t('insight.degradedBanner') }}
     </a-alert>
 
+    <a-alert v-if="pinNotice" type="info" banner closable class="insight-banner" @close="clearPinNotice">
+      {{ $t('insight.cluster.pinAutoReset', { node: pinNotice.nodeId }) }}
+    </a-alert>
+
     <!-- ==================== SCROLLABLE ARCHITECTURE CANVAS ==================== -->
     <main ref="viewportRef" class="insight-canvas">
       <div v-if="loading && !snapshot" class="insight-loading">
@@ -303,8 +307,9 @@
     <!-- ==================== BOTTOM GLOBAL STATUS & ALERT BAR ==================== -->
     <footer class="insight-footer tabular">
       <div class="insight-footer__left">
-        <strong v-if="snapshot?.process.version">GreptimeDB v{{ snapshot.process.version }}</strong>
-        <span v-if="snapshot?.process.version">·</span>
+        <strong v-if="clusterVersionLabel">GreptimeDB {{ clusterVersionLabel }}</strong>
+        <span v-if="isRollingUpgrade" class="rolling-pill">{{ $t('insight.cluster.rollingBadge') }}</span>
+        <span v-if="clusterVersionLabel">·</span>
         <span>{{ activeSourceLabel }}</span>
         <template v-if="snapshot?.activeSource === 'metrics'">
           <span>·</span>
@@ -371,6 +376,7 @@
       :visible="matrixVisible"
       :role="matrixRole"
       :nodes="matrixNodes"
+      :retired-nodes="matrixRetiredNodes"
       :pinned-node-id="matrixPinnedNodeId"
       @close="matrixVisible = false"
       @pin="pinNode"
@@ -419,6 +425,8 @@
     refreshing,
     settings,
     detectedMetricsDb,
+    pinNotice,
+    clearPinNotice,
     refreshNow,
     pinNode,
     switchSource,
@@ -445,6 +453,17 @@
 
   const isCluster = computed(() => snapshot.value?.deployMode === 'cluster')
 
+  const isRollingUpgrade = computed(() => (snapshot.value?.cluster.versions?.length ?? 0) > 1)
+
+  const clusterVersionLabel = computed(() => {
+    const versions = snapshot.value?.cluster.versions || []
+    if (versions.length > 1) {
+      return `v${versions[0]} → v${versions[versions.length - 1]}`
+    }
+    const ver = versions[0] || snapshot.value?.process.version
+    return ver ? `v${ver}` : ''
+  })
+
   const matrixNodes = computed(() => {
     const c = snapshot.value?.cluster
     if (!c || !matrixRole.value) return []
@@ -453,6 +472,12 @@
     if (matrixRole.value === 'METASRV') return c.metasrvs
     if (matrixRole.value === 'FLOWNODE') return c.flownodes
     return c.nodes
+  })
+
+  const matrixRetiredNodes = computed(() => {
+    const retired = snapshot.value?.cluster.retiredNodes || []
+    if (!matrixRole.value) return retired
+    return retired.filter((n) => n.role === matrixRole.value)
   })
 
   const matrixPinnedNodeId = computed(() => {
@@ -683,6 +708,16 @@
     border-radius: 999px;
     background: #f0edf5;
     color: var(--gpt-brand-700, #5a4a70);
+  }
+
+  .rolling-pill {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: #f3ebff;
+    border: 1px solid rgba(112, 47, 237, 0.35);
+    color: var(--gpt-main-purple, #702fed);
   }
 
   .toolbar-control {

@@ -189,8 +189,10 @@ export interface TelemetryMetrics {
   compactorQueuedJobs: number | null
   compactorL0InputBytesRate: number | null
 
-  // Cluster: Per-node telemetry keyed by Prometheus pod/instance
+  // Cluster: Per-node telemetry keyed by Prometheus instance (or pod when instance absent)
   perNodePromSelector: Record<string, string>
+  perNodePodByKey: Record<string, string>
+  perNodeSampleTsSec: Record<string, number>
   perNodeWriteBufferBytes: Record<string, number>
   perNodeStalling: Record<string, number>
   perNodeReqMemPct: Record<string, number>
@@ -349,6 +351,8 @@ export function createEmptyTelemetry(): TelemetryMetrics {
     compactorQueuedJobs: null,
     compactorL0InputBytesRate: null,
     perNodePromSelector: {},
+    perNodePodByKey: {},
+    perNodeSampleTsSec: {},
     perNodeWriteBufferBytes: {},
     perNodeStalling: {},
     perNodeReqMemPct: {},

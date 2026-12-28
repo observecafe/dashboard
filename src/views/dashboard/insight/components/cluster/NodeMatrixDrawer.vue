@@ -37,6 +37,7 @@
         <thead>
           <tr>
             <th>{{ $t('insight.matrix.node') }}</th>
+            <th>{{ $t('insight.matrix.version') }}</th>
             <th>{{ $t('insight.matrix.status') }}</th>
             <th>{{ $t('insight.matrix.cpu') }}</th>
             <th>{{ $t('insight.matrix.memory') }}</th>
@@ -57,6 +58,11 @@
                 </span>
                 <span v-if="node.addr && node.addr !== node.id" class="node-cell__addr">{{ node.addr }}</span>
               </div>
+            </td>
+            <td>
+              <span class="version-tag" :class="{ 'is-upgraded': hasMixedVersions && node.version === latestVersion }">
+                {{ node.version ? `v${node.version}` : '—' }}
+              </span>
             </td>
             <td>
               <span
@@ -135,6 +141,39 @@
         </tbody>
       </table>
     </div>
+
+    <div v-if="retiredNodes.length > 0" class="retired-section tabular">
+      <button type="button" class="retired-toggle" @click="showRetired = !showRetired">
+        <span
+          >{{ showRetired ? '▾' : '▸' }} {{ $t('insight.matrix.retiredToggle', { count: retiredNodes.length }) }}</span
+        >
+      </button>
+      <div v-if="showRetired" class="matrix-table-wrap retired-table-wrap">
+        <table class="matrix-table">
+          <thead>
+            <tr>
+              <th>{{ $t('insight.matrix.node') }}</th>
+              <th>{{ $t('insight.matrix.version') }}</th>
+              <th>{{ $t('insight.matrix.status') }}</th>
+              <th>{{ $t('insight.matrix.uptime') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="node in retiredNodes" :key="`retired-${node.id}-${node.addr}`" class="retired-row">
+              <td>
+                <div class="node-cell">
+                  <span class="node-cell__id">{{ node.id }}</span>
+                  <span v-if="node.addr && node.addr !== node.id" class="node-cell__addr">{{ node.addr }}</span>
+                </div>
+              </td>
+              <td class="muted-cell">{{ node.version ? `v${node.version}` : '—' }}</td>
+              <td class="muted-cell">{{ node.worstReason }}</td>
+              <td class="muted-cell">{{ node.uptime || '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
   </a-drawer>
 </template>
 
@@ -147,12 +186,18 @@
 
   type SortKey = 'level' | 'cpu' | 'mem' | 'pressure' | 'regions'
 
-  const props = defineProps<{
-    visible: boolean
-    role: NodeRole | null
-    nodes: ClusterNodeSummary[]
-    pinnedNodeId: string | null
-  }>()
+  const props = withDefaults(
+    defineProps<{
+      visible: boolean
+      role: NodeRole | null
+      nodes: ClusterNodeSummary[]
+      retiredNodes?: ClusterNodeSummary[]
+      pinnedNodeId: string | null
+    }>(),
+    {
+      retiredNodes: () => [],
+    }
+  )
 
   const emit = defineEmits<{
     (e: 'close'): void
@@ -163,6 +208,13 @@
   const searchQuery = ref('')
   const sortBy = ref<SortKey>('level')
   const sortDesc = ref(true)
+  const showRetired = ref(false)
+
+  const distinctVersions = computed(() =>
+    Array.from(new Set(props.nodes.map((n) => n.version.trim()).filter(Boolean))).sort()
+  )
+  const hasMixedVersions = computed(() => distinctVersions.value.length > 1)
+  const latestVersion = computed(() => distinctVersions.value[distinctVersions.value.length - 1] || '')
 
   const roleLabel = computed(() => props.role || 'CLUSTER')
   const canPin = computed(() => props.role === 'FRONTEND' || props.role === 'DATANODE' || props.role === 'METASRV')
@@ -357,6 +409,50 @@
   .muted-cell {
     color: var(--gpt-text-secondary, #8b7ba8);
     font-size: 11px;
+  }
+
+  .version-tag {
+    display: inline-block;
+    font-size: 11px;
+    color: var(--gpt-brand-700, #5a4a70);
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: #f4f1f8;
+
+    &.is-upgraded {
+      background: #f3ebff;
+      color: var(--gpt-main-purple, #702fed);
+      font-weight: 600;
+    }
+  }
+
+  .retired-section {
+    margin-top: 14px;
+  }
+
+  .retired-toggle {
+    border: 1px dashed rgba(71, 52, 96, 0.2);
+    background: #fafafa;
+    color: var(--gpt-text-secondary, #8b7ba8);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+
+    &:hover {
+      border-color: #702fed;
+      color: var(--gpt-main-purple, #702fed);
+    }
+  }
+
+  .retired-table-wrap {
+    margin-top: 8px;
+    opacity: 0.85;
+  }
+
+  .retired-row td {
+    background: #fcfbfd;
   }
 
   .tabular {

@@ -167,6 +167,8 @@ export default {
   'insight.cluster.healthyRest': '+{count} 健康',
   'insight.cluster.compareNodes': '对比',
   'insight.cluster.pinnedBadge': '已锁定单节点: {node}',
+  'insight.cluster.pinAutoReset': '已锁定节点 {node} 已下线或被替换，已自动切回全部节点视图。',
+  'insight.cluster.rollingBadge': '滚动发布中',
   'insight.cluster.backToAll': '返回全部',
   'insight.cluster.hotspotPrefix': '热点节点（防平均盲区）：{node}',
   'insight.cluster.clusterAvg': '集群均值 {avg}',
@@ -188,6 +190,7 @@ export default {
   'insight.card.remoteCompactor': 'REMOTE COMPACTOR 远程合并',
   'insight.matrix.title': '{role} 节点对比矩阵（{count} 节点）',
   'insight.matrix.node': '节点',
+  'insight.matrix.version': '版本',
   'insight.matrix.status': '水位',
   'insight.matrix.cpu': 'CPU',
   'insight.matrix.memory': '内存',
@@ -198,4 +201,5 @@ export default {
   'insight.matrix.action': '聚焦',
   'insight.matrix.pin': '锁定',
   'insight.matrix.pinned': '已锁定',
+  'insight.matrix.retiredToggle': '近期已下线 / 替换节点（{count}）',
 }
