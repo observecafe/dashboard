@@ -702,13 +702,15 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
     expect(t.metaCacheLookupRate).toBeCloseTo(10, 1)
   })
 
-  it('captures OpenDAL HTTP connection and 5xx errors while ignoring 404/NotFound during S3 outages', async () => {
+  it('captures OpenDAL HTTP connection and 5xx errors while ignoring 404/NotFound and local fs write-cache noise on S3', async () => {
     const p = new DirectMetricsProvider()
     const nowSpy = vi.spyOn(Date, 'now')
     const baseMs = 1_750_000_000_000
     vi.spyOn(axios, 'get')
       .mockResolvedValueOnce(
         [
+          'opendal_operation_duration_seconds_count{operation="write",scheme="s3"} 10',
+          'opendal_operation_errors_total{error="Unexpected",operation="read",root="/greptimedb_data/write_cache",scheme="fs"} 100',
           'opendal_operation_errors_total{error="NotFound",scheme="s3"} 5',
           'opendal_http_status_errors_total{scheme="s3",status_code="404"} 5',
           'opendal_http_connection_errors_total{operation="write",scheme="s3"} 0',
@@ -717,6 +719,8 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
       )
       .mockResolvedValueOnce(
         [
+          'opendal_operation_duration_seconds_count{operation="write",scheme="s3"} 20',
+          'opendal_operation_errors_total{error="Unexpected",operation="read",root="/greptimedb_data/write_cache",scheme="fs"} 140',
           'opendal_operation_errors_total{error="NotFound",scheme="s3"} 15',
           'opendal_http_status_errors_total{scheme="s3",status_code="404"} 15',
           'opendal_http_connection_errors_total{operation="write",scheme="s3"} 6',
@@ -727,7 +731,7 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
     await p.sample()
     nowSpy.mockReturnValue(baseMs + 10_000)
     await p.sample()
-    // 6 conn errors + 4 HTTP 503 errors over 10s = 1.0/s; 404/NotFound ignored
+    // 6 conn errors + 4 HTTP 503 errors over 10s = 1.0/s; 404/NotFound and fs write_cache noise ignored
     expect(p.extractTelemetry().opendalErrorRate).toBeCloseTo(1.0, 2)
   })
 

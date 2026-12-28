@@ -764,9 +764,15 @@ export class DirectMetricsProvider {
       b.getHistogramQuantileByLabel('opendal_operation_ttfb_seconds', 0.99, 'operation', schemeFilter)
     )
     t.opendalExecutingByOp = b.getGaugeByLabel('opendal_operation_executing', 'operation', schemeFilter)
-    const opErrRate = b.getCounterRate('opendal_operation_errors_total', { error: /^(?!NotFound$).+$/ })
-    const httpConnErrRate = b.getCounterRate('opendal_http_connection_errors_total')
-    const http5xxErrRate = b.getCounterRate('opendal_http_status_errors_total', { status_code: /^5/ })
+    const opErrRate = b.getCounterRate('opendal_operation_errors_total', {
+      ...(schemeFilter || {}),
+      error: /^(?!NotFound$).+$/,
+    })
+    const httpConnErrRate = b.getCounterRate('opendal_http_connection_errors_total', schemeFilter)
+    const http5xxErrRate = b.getCounterRate('opendal_http_status_errors_total', {
+      ...(schemeFilter || {}),
+      status_code: /^5/,
+    })
     t.opendalErrorRate = sumDefinedValues(opErrRate, httpConnErrRate, http5xxErrRate)
     t.gcRunsRate = b.getCounterRate('greptime_mito_gc_runs_total')
     t.gcDeletedFilesRate = b.getCounterRate('greptime_mito_gc_files_deleted_total')
