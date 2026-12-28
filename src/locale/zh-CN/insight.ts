@@ -31,7 +31,7 @@ export default {
   'insight.legend.warn': '警戒',
   'insight.legend.high': '高压',
   'insight.legend.critical': '严重',
-  'insight.process.badge': 'STANDALONE 进程',
+  'insight.process.badge': '进程',
   'insight.process.cpu': '进程 CPU',
   'insight.process.memory': '进程内存',
   'insight.process.threads': '线程空闲',

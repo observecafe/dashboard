@@ -31,7 +31,7 @@ export default {
   'insight.legend.warn': '注意',
   'insight.legend.high': '高負荷',
   'insight.legend.critical': '深刻',
-  'insight.process.badge': 'STANDALONE プロセス',
+  'insight.process.badge': 'プロセス',
   'insight.process.cpu': 'プロセス CPU',
   'insight.process.memory': 'プロセスメモリ',
   'insight.process.threads': 'アイドルスレッド',

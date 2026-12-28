@@ -31,7 +31,7 @@ export default {
   'insight.legend.warn': 'Elevated',
   'insight.legend.high': 'High',
   'insight.legend.critical': 'Critical',
-  'insight.process.badge': 'STANDALONE PROCESS',
+  'insight.process.badge': 'PROCESS',
   'insight.process.cpu': 'Process CPU',
   'insight.process.memory': 'Process Memory',
   'insight.process.threads': 'Idle Threads',
