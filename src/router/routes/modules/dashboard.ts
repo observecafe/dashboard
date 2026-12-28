@@ -1,4 +1,5 @@
 import ExploreIcon from '@/assets/svg/explore.svg'
+import InsightIcon from '@/assets/svg/insight.svg'
 import { AppRouteRecordRaw } from '../types'
 
 export const DEFAULT_LAYOUT = () => import('@/layout/default-layout.vue')
@@ -244,6 +245,18 @@ const DASHBOARD: AppRouteRecordRaw = {
         requiresAuth: false,
         icon: 'visualize',
         roles: ['admin', 'cloud'],
+      },
+    },
+    {
+      path: 'insight',
+      component: () => import('@/views/dashboard/insight/index.vue'),
+      name: 'insight',
+      meta: {
+        locale: 'menu.dashboard.insight',
+        requiresAuth: false,
+        icon: InsightIcon,
+        roles: ['admin'],
+        ignoreCache: true,
       },
     },
   ],

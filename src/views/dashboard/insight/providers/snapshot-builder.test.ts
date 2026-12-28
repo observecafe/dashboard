@@ -1,0 +1,195 @@
+import { describe, expect, it } from 'vitest'
+import { buildInsightSnapshot, createEmptyTelemetry } from './snapshot-builder'
+import type { InfoSchemaData } from './info-schema-provider'
+
+function makeBaseInfo(overrides: Partial<InfoSchemaData> = {}): InfoSchemaData {
+  return {
+    deployMode: 'standalone',
+    nodeCount: 1,
+    hostname: 'greptime-local',
+    addr: '127.0.0.1:4000',
+    version: '1.4.0',
+    gitCommit: 'abcdef',
+    uptime: '1h 20m',
+    cpuUsedMillicores: 800,
+    cpuTotalMillicores: 4000,
+    memUsedBytes: 2 * 1024 ** 3,
+    memTotalBytes: 8 * 1024 ** 3,
+    databases: 3,
+    tables: 18,
+    totalRegions: 42,
+    leaderRegions: 42,
+    followerRegions: 0,
+    totalRows: 12_500_000,
+    totalDiskBytes: 100 * 1024 ** 3,
+    sstBytes: 80 * 1024 ** 3,
+    sstNum: 120,
+    indexBytes: 15 * 1024 ** 3,
+    manifestBytes: 5 * 1024 ** 3,
+    memtableBytes: 128 * 1024 ** 2,
+    activeProcedures: 0,
+    flowsCount: 0,
+    compactionTasksCount: 1,
+    runningQueries: [],
+    ...overrides,
+  }
+}
+
+describe('buildInsightSnapshot (Standalone mode)', () => {
+  it('computes healthy watermarks and absolute write buffer when limits are unset', () => {
+    const t = createEmptyTelemetry()
+    t.threadsAlive = 32
+    t.threadsIdle = 28
+    t.ingestRowsRate = 50_000
+    t.httpQps = 120
+    t.httpP99Ms = 15
+    t.httpSqlQps = 120
+    t.writeBufferBytes = 400 * 1024 ** 2
+    t.workerRegions = { '0': 20, '1': 22 }
+    t.workerWaitP99Ms = { '0': 2, '1': 3 }
+    t.cacheHitByType = { sst_meta: 95, page: 90 }
+    t.cacheMissByType = { sst_meta: 5, page: 10 }
+    t.cacheBytesByType = { sst_meta: 50 * 1024 ** 2, page: 200 * 1024 ** 2 }
+    t.flushBytesRate = 12 * 1024 ** 2
+
+    const snap = buildInsightSnapshot({
+      telemetry: t,
+      info: makeBaseInfo(),
+      limits: { writeBufferMB: null, queryMemoryMB: null, scanMemoryMB: null, writeCacheGB: null },
+      activeSource: 'metrics',
+      sampleCount: 3,
+      isSamplingRates: false,
+    })
+
+    expect(snap.deployMode).toBe('standalone')
+    expect(snap.process.cpuPct).toBeCloseTo(20, 1)
+    expect(snap.process.memPct).toBeCloseTo(25, 1)
+    expect(snap.process.threadsIdlePct).toBeCloseTo(87.5, 1)
+    expect(snap.datanode.d6.writeBufferPct).toBeNull()
+    expect(snap.datanode.d6.level).toBe(2)
+    expect(snap.datanode.d3.workers).toHaveLength(2)
+    expect(snap.datanode.bgTasks).toHaveLength(5)
+    expect(snap.alerts).toHaveLength(0)
+    expect(snap.storage.sstSharePct).toBeCloseTo(80, 1)
+  })
+
+  it('escalates D6, D3, and global alerts when manual write buffer limit is exceeded and a worker stalls', () => {
+    const t = createEmptyTelemetry()
+    t.writeBufferBytes = 960 * 1024 ** 2
+    t.workerRegions = { '0': 10, '1': 12 }
+    t.workerWaitP99Ms = { '0': 3, '1': 95 }
+    t.workerStalling = { '0': 0, '1': 2 }
+    t.writeRejectRate = 5
+
+    const snap = buildInsightSnapshot({
+      telemetry: t,
+      info: makeBaseInfo(),
+      limits: { writeBufferMB: 1024, queryMemoryMB: null, scanMemoryMB: null, writeCacheGB: null },
+      activeSource: 'metrics',
+      sampleCount: 5,
+      isSamplingRates: false,
+    })
+
+    expect(snap.datanode.d6.writeBufferPct).toBeCloseTo(93.75, 1)
+    expect(snap.datanode.d6.level).toBe(4) // 93.75% -> High (L4)
+    expect(snap.datanode.d3.stallingCount).toBe(1)
+    expect(snap.datanode.d3.level).toBe(5) // Stall -> Critical (L5)
+    expect(snap.datanode.d4.level).toBe(5) // Reject > 0 -> Critical (L5)
+    expect(snap.datanode.level).toBe(5)
+    expect(snap.alerts.length).toBeGreaterThanOrEqual(3)
+    expect(snap.alerts[0].level).toBe(5)
+  })
+
+  it('auto-detects S3 backend, defaults to elastic mode, and applies optional soft storage quota + auto write cache', () => {
+    const t = createEmptyTelemetry()
+    t.opendalScheme = 's3'
+    t.cacheBytesByType = { file: 180 * 1024 * 1024 }
+    t.cacheCapacityByType = { file: 256 * 1024 * 1024 }
+
+    const elasticSnap = buildInsightSnapshot({
+      telemetry: t,
+      info: makeBaseInfo(),
+      limits: {
+        writeBufferMB: null,
+        queryMemoryMB: null,
+        scanMemoryMB: null,
+        writeCacheGB: null,
+        storageQuotaGB: null,
+      },
+      activeSource: 'metrics',
+      sampleCount: 3,
+      isSamplingRates: false,
+    })
+
+    expect(elasticSnap.storage.scheme).toBe('s3')
+    expect(elasticSnap.storage.backendLabel).toBe('S3')
+    expect(elasticSnap.datanode.d13.scheme).toBe('S3')
+    expect(elasticSnap.storage.quotaBytes).toBeNull()
+    expect(elasticSnap.storage.quotaLevel).toBe(0)
+    expect(elasticSnap.storage.writeCachePct).toBeCloseTo(70.3, 1)
+    expect(elasticSnap.storage.writeCacheLevel).toBe(3) // 70.3% -> L3
+
+    // Set soft quota = 110 GB against 100 GB object storage (80 SST + 15 Index + 5 Manifest) -> 90.9% L4
+    const quotaSnap = buildInsightSnapshot({
+      telemetry: t,
+      info: makeBaseInfo(),
+      limits: { writeBufferMB: null, queryMemoryMB: null, scanMemoryMB: null, writeCacheGB: null, storageQuotaGB: 110 },
+      activeSource: 'metrics',
+      sampleCount: 3,
+      isSamplingRates: false,
+    })
+
+    expect(quotaSnap.storage.quotaPct).toBeCloseTo(90.9, 1)
+    expect(quotaSnap.storage.quotaLevel).toBe(4) // 90.9% -> L4 High
+    expect(quotaSnap.alerts.some((a) => a.moduleId === 'storage')).toBe(true)
+  })
+
+  it('enforces alert consistency invariant: any module at level >= 3 surfaces at least one alert', () => {
+    const t = createEmptyTelemetry()
+    t.catalogKvRemoteP99Ms = 35 // F8 -> L3
+    t.indexApplyP99MsByType = { bloom_filter_index: 65 } // D10 -> L4
+    t.manifestP99Ms = 70 // D12 -> L3
+    t.flowBatchQueryP99Ms = 1500 // FL2 -> L3
+
+    const snap = buildInsightSnapshot({
+      telemetry: t,
+      info: makeBaseInfo(),
+      limits: {
+        writeBufferMB: null,
+        queryMemoryMB: null,
+        scanMemoryMB: null,
+        writeCacheGB: null,
+        storageQuotaGB: null,
+      },
+      activeSource: 'metrics',
+      sampleCount: 3,
+      isSamplingRates: false,
+    })
+
+    expect(snap.frontend.level).toBeGreaterThanOrEqual(3)
+    expect(snap.datanode.level).toBeGreaterThanOrEqual(4)
+    expect(snap.flownode.level).toBeGreaterThanOrEqual(3)
+    expect(snap.alerts.some((a) => a.moduleId === 'F8')).toBe(true)
+    expect(snap.alerts.some((a) => a.moduleId === 'D10')).toBe(true)
+    expect(snap.alerts.some((a) => a.moduleId === 'D12')).toBe(true)
+    expect(snap.alerts.some((a) => a.moduleId === 'FL2')).toBe(true)
+  })
+
+  it('degrades gracefully in SQL-only mode without crashing or inventing false rates', () => {
+    const snap = buildInsightSnapshot({
+      telemetry: createEmptyTelemetry(),
+      info: makeBaseInfo(),
+      limits: { writeBufferMB: null, queryMemoryMB: null, scanMemoryMB: null, writeCacheGB: null },
+      activeSource: 'sql_only',
+      sampleCount: 0,
+      isSamplingRates: false,
+    })
+
+    expect(snap.activeSource).toBe('sql_only')
+    expect(snap.ingress.totalWriteRows).toBeNull()
+    expect(snap.ingress.totalReadQps).toBeNull()
+    expect(snap.control.databases).toBe(3)
+    expect(snap.control.tables).toBe(18)
+    expect(snap.storage.sstBytes).toBe(80 * 1024 ** 3)
+  })
+})

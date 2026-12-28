@@ -1,0 +1,197 @@
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useAppStore } from '@/store'
+import type { ActiveSourceKind, InsightSnapshot, TrendPoint } from '../types'
+import { fetchInfoSchemaData, resetInfoSchemaCache, type InfoSchemaData } from '../providers/info-schema-provider'
+import { DirectMetricsProvider, probeRunningConfigLimits } from '../providers/direct-metrics-provider'
+import { buildInsightSnapshot, createEmptyTelemetry, type TelemetryMetrics } from '../providers/snapshot-builder'
+import useInsightSettings from './use-insight-settings'
+
+/**
+ * Reuse one DirectMetricsProvider per host across in-app route switches so
+ * switching to another page and returning keeps rates instant and 2h trends intact.
+ */
+const providerRegistry = new Map<string, DirectMetricsProvider>()
+
+function getProviderForHost(hostKey: string, refreshIntervalMs: number): DirectMetricsProvider {
+  let provider = providerRegistry.get(hostKey)
+  if (!provider) {
+    provider = new DirectMetricsProvider()
+    provider.setRefreshInterval(refreshIntervalMs)
+    provider.attachHost(hostKey)
+    providerRegistry.set(hostKey, provider)
+  } else {
+    provider.setRefreshInterval(refreshIntervalMs)
+  }
+  return provider
+}
+
+export default function useInsightEngine() {
+  const appStore = useAppStore()
+  const { settings, updateLimits } = useInsightSettings()
+
+  const getHostKey = () => appStore.host || window.location.origin
+  let directProvider = getProviderForHost(getHostKey(), settings.refreshIntervalMs)
+
+  const snapshot = ref<InsightSnapshot | null>(null)
+  const loading = ref(true)
+  const refreshing = ref(false)
+  const resolvedSource = ref<ActiveSourceKind>('metrics')
+
+  let lastInfo: InfoSchemaData | null = null
+  let lastTelemetry: TelemetryMetrics = createEmptyTelemetry()
+  let pollTimer: ReturnType<typeof setTimeout> | null = null
+  let isDisposed = false
+  let inFlight = false
+  let pendingRefresh = false
+
+  function rebuildFromCache() {
+    if (!lastInfo) return
+    snapshot.value = buildInsightSnapshot({
+      telemetry: lastTelemetry,
+      info: lastInfo,
+      limits: settings.limits,
+      activeSource: resolvedSource.value,
+      sampleCount: directProvider.sampleCount,
+      isSamplingRates: resolvedSource.value === 'metrics' && directProvider.sampleCount < 2,
+    })
+  }
+
+  function clearTimer() {
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer)
+      pollTimer = null
+    }
+  }
+
+  // eslint-disable-next-line prefer-const
+  let tick: () => Promise<void>
+
+  function scheduleNext() {
+    clearTimer()
+    if (isDisposed || document.hidden) return
+    if (settings.refreshIntervalMs <= 0) return
+    // Do not continuously poll when connected to a distributed cluster (handled by standalone Cluster Insight app)
+    if (lastInfo?.deployMode === 'cluster') return
+
+    // Fast 2-second second sample on /metrics so rates appear immediately
+    const delay =
+      resolvedSource.value === 'metrics' && directProvider.sampleCount === 1 ? 2000 : settings.refreshIntervalMs
+
+    pollTimer = setTimeout(() => {
+      tick()
+    }, delay)
+  }
+
+  tick = async (): Promise<void> => {
+    if (isDisposed || inFlight) return
+    inFlight = true
+    refreshing.value = true
+
+    try {
+      const hostKey = getHostKey()
+      directProvider = getProviderForHost(hostKey, settings.refreshIntervalMs)
+
+      const info = await fetchInfoSchemaData(hostKey)
+      lastInfo = info
+
+      if (info.deployMode === 'cluster') {
+        resolvedSource.value = 'sql_only'
+        lastTelemetry = createEmptyTelemetry()
+      } else {
+        const ok = await directProvider.sample()
+        if (ok) {
+          resolvedSource.value = 'metrics'
+          lastTelemetry = directProvider.extractTelemetry()
+        } else {
+          resolvedSource.value = 'sql_only'
+          lastTelemetry = createEmptyTelemetry()
+        }
+      }
+
+      rebuildFromCache()
+    } finally {
+      loading.value = false
+      refreshing.value = false
+      inFlight = false
+      if (pendingRefresh && !isDisposed) {
+        pendingRefresh = false
+        tick()
+      } else {
+        scheduleNext()
+      }
+    }
+  }
+
+  async function refreshNow() {
+    clearTimer()
+    if (inFlight) {
+      pendingRefresh = true
+      return
+    }
+    await tick()
+  }
+
+  function loadModuleTrend(moduleId: string): TrendPoint[] {
+    if (resolvedSource.value !== 'metrics') return []
+    return directProvider.getModuleTrend(moduleId)
+  }
+
+  function onVisibilityChange() {
+    if (document.hidden) {
+      clearTimer()
+    } else if (settings.refreshIntervalMs > 0) {
+      tick()
+    }
+  }
+
+  // Recompute watermarks instantly when manual limits change
+  watch(
+    () => ({ ...settings.limits }),
+    () => {
+      rebuildFromCache()
+    }
+  )
+
+  // Reschedule timer & adapt 2h trend cap when refresh interval changes
+  watch(
+    () => settings.refreshIntervalMs,
+    (ms) => {
+      directProvider.setRefreshInterval(ms)
+      scheduleNext()
+    }
+  )
+
+  // Switch provider & reset SQL schema cache if user changes GreptimeDB host in global settings
+  watch(
+    () => appStore.host,
+    () => {
+      resetInfoSchemaCache()
+      directProvider = getProviderForHost(getHostKey(), settings.refreshIntervalMs)
+      clearTimer()
+      tick()
+    }
+  )
+
+  onMounted(() => {
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    tick()
+  })
+
+  onBeforeUnmount(() => {
+    isDisposed = true
+    clearTimer()
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+  })
+
+  return {
+    snapshot,
+    loading,
+    refreshing,
+    settings,
+    resolvedSource,
+    refreshNow,
+    updateLimits,
+    probeRunningConfigLimits,
+    loadModuleTrend,
+  }
+}

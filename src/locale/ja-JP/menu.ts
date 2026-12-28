@@ -21,6 +21,7 @@ export default {
   'menu.dashboard.traces': 'Traces クエリ',
   'menu.dashboard.drilldown': 'Signals Explore',
   'menu.dashboard.perses': '可視化',
+  'menu.dashboard.insight': 'インサイト',
   'menu.news': '最新ニュース',
   'menu.feedback': 'フィードバックを送信',
   'menu.support': 'サポート',
