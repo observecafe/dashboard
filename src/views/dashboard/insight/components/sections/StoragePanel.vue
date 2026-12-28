@@ -93,7 +93,7 @@
         card-id="card-storage-wcache"
         class="storage-card storage-card--cache"
         :level="data.writeCacheLevel"
-        @select="$emit('select', 'D11')"
+        @select="$emit('select', 'storage_wcache')"
       >
         <div class="card-head">
           <span class="card-title">{{ $t('insight.storage.localWriteCache') }}</span>

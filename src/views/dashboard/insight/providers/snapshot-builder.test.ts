@@ -344,6 +344,9 @@ describe('buildInsightSnapshot (Standalone mode)', () => {
 
     // Storage total uses persisted files (1.25 MB) so SST share is 80%, not 10%
     expect(snap.storage.sstSharePct).toBeCloseTo(80, 1)
-    expect(snap.alerts.some((a) => a.cardId === 'card-storage-wcache')).toBe(true)
+    expect(snap.alerts.some((a) => a.cardId === 'card-storage-wcache' && a.moduleId === 'storage_wcache')).toBe(true)
+    expect(snap.details.ingress_read.some((r) => r.label === 'Total Query Rate')).toBe(true)
+    expect(snap.details.ingress_error.some((r) => r.label === 'User Error Rate (Total)')).toBe(true)
+    expect(snap.details.storage_wcache.some((r) => r.label === 'Local Write Cache Used')).toBe(true)
   })
 })

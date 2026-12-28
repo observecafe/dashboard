@@ -45,7 +45,7 @@
         class="ingress-card ingress-card--read"
         :level="p99Level >= 3 ? p99Level : 0"
         :flashing="flashingCardId === 'card-ingress-read'"
-        @select="$emit('select', 'ingress')"
+        @select="$emit('select', 'ingress_read')"
       >
         <div>
           <div class="card-top">
@@ -70,7 +70,7 @@
         class="ingress-card ingress-card--err"
         :level="data.errorLevel"
         :flashing="flashingCardId === 'card-ingress-err'"
-        @select="$emit('select', 'F1')"
+        @select="$emit('select', 'ingress_error')"
       >
         <div class="kv-row tabular">
           <span class="kv-k">{{ $t('insight.ingress.errorRate') }}</span>

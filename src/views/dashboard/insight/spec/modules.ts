@@ -79,17 +79,46 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
   },
   ingress: {
     id: 'ingress',
-    title: 'Ingress Overview',
-    titleZh: '接入总览 (Ingress)',
+    title: 'Ingress Write Throughput',
+    titleZh: '写入接入吞吐 (Ingress)',
     crate: 'src/servers/src/ & src/operator/src/metrics.rs',
-    desc: 'Aggregated write throughput, query QPS, protocol error rates, and active client connections across all supported protocols.',
-    descZh:
-      '汇总 Prometheus Remote Write、OTLP、Logs/Loki/ES、MySQL、PostgreSQL、gRPC、InfluxDB 的总写入、查询与错误率。',
+    desc: 'Aggregated write throughput across Prometheus Remote Write, OTLP, Logs/Loki/ES, InfluxDB, SQL, and gRPC.',
+    descZh: '汇总 Prometheus Remote Write、OTLP、Logs/Loki/ES、InfluxDB、SQL 与 gRPC 的总写入吞吐。',
     promql: 'sum(rate(greptime_table_operator_ingest_rows[1m]))',
     trendMetric: {
       label: 'Total Write Rate',
       labelZh: '总写入速率',
       unit: 'rows/s',
+    },
+  },
+  ingress_read: {
+    id: 'ingress_read',
+    title: 'Ingress Query & Latency',
+    titleZh: '查询接入与延迟 (Ingress)',
+    crate: 'src/servers/src/',
+    desc: 'Aggregated read query QPS across HTTP SQL, PromQL, MySQL, PostgreSQL, and gRPC alongside end-to-end query P99 latency.',
+    descZh: '汇总 HTTP SQL、PromQL、MySQL、PostgreSQL 与 gRPC 的总查询 QPS 及端到端查询 P99 延迟。',
+    promql:
+      'sum(rate(greptime_servers_http_sql_elapsed_count[1m])) + sum(rate(greptime_servers_http_prometheus_promql_elapsed_count[1m])) + sum(rate(greptime_servers_mysql_query_elapsed_count[1m])) + sum(rate(greptime_servers_postgres_query_elapsed_count[1m]))',
+    trendMetric: {
+      label: 'Total Query Rate',
+      labelZh: '总查询速率',
+      unit: 'req/s',
+    },
+  },
+  ingress_error: {
+    id: 'ingress_error',
+    title: 'User Errors & Connections',
+    titleZh: '用户侧错误与活跃连接',
+    crate: 'src/servers/src/',
+    desc: 'Client-facing error rate combining HTTP 4xx/5xx and wire protocol errors alongside active MySQL and PostgreSQL connections.',
+    descZh: '统计 HTTP 4xx/5xx 与 MySQL/PG/gRPC 协议层的用户侧总错误率，以及当前活跃连接数。',
+    promql:
+      'sum(rate(greptime_servers_error[1m])) + sum(rate(greptime_servers_http_requests_elapsed_count{code=~"4..|5.."}[1m]))',
+    trendMetric: {
+      label: 'User Error Rate',
+      labelZh: '用户侧错误率',
+      unit: '/s',
     },
   },
   F1: {
@@ -366,8 +395,8 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     promql:
       'sum by (type) (rate(greptime_mito_cache_hit[1m])) / (sum by (type) (rate(greptime_mito_cache_hit[1m])) + sum by (type) (rate(greptime_mito_cache_miss[1m])))',
     trendMetric: {
-      label: 'Page Cache Hit Rate',
-      labelZh: 'Page 缓存命中率',
+      label: 'Core Cache Hit Rate',
+      labelZh: '核心缓存综合命中率',
       unit: '%',
     },
   },
@@ -440,6 +469,20 @@ export const MODULE_SPECS: Record<string, ModuleSpec> = {
     trendMetric: {
       label: 'Persisted Storage Used',
       labelZh: '持久化存储总量',
+      unit: 'B',
+    },
+  },
+  storage_wcache: {
+    id: 'storage_wcache',
+    title: 'Local Write Cache',
+    titleZh: '本地写缓存 (Write Cache)',
+    crate: 'src/mito2/src/cache/write_cache.rs',
+    desc: 'Local NVMe/disk write-through cache footprint for object storage (S3/OSS/GCS) covering SST files, index artifacts, and manifests.',
+    descZh: '对象存储（S3/OSS/GCS）场景下的本地盘写缓存占用与容量水位，缓存 SST、索引与 Manifest 文件。',
+    promql: 'sum(greptime_mito_cache_bytes{type=~"file|index|manifest"})',
+    trendMetric: {
+      label: 'Local Write Cache Used',
+      labelZh: '本地写缓存占用',
       unit: 'B',
     },
   },

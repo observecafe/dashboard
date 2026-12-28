@@ -485,26 +485,45 @@ export function buildInsightSnapshot(params: {
 
   const ingressLevel = maxLevel(errorLevel, p99Lvl)
   if (p99Lvl >= 3) {
-    pushAlert(p99Lvl, 'card-ingress-read', 'ingress', `Query P99 ${formatDurationMs(queryP99Ms)}`)
+    pushAlert(p99Lvl, 'card-ingress-read', 'ingress_read', `Query P99 ${formatDurationMs(queryP99Ms)}`)
   }
   details.ingress = [
     { label: 'Total Write Rate', value: formatRate(totalWriteRows, ' rows/s') },
     { label: 'Prometheus Remote Write', value: formatRate(t.prwSamplesRate, ' samples/s') },
     { label: 'OTLP (Metrics / Logs / Traces)', value: formatRate(otlpRows, ' rows/s') },
     { label: 'Logs (HTTP / Loki / ES)', value: formatRate(logsDocs, ' docs/s') },
+    { label: 'SQL / Influx / gRPC', value: formatRate(grpcInfluxRows, ' rows/s') },
     { label: 'InfluxDB Write QPS', value: formatRate(t.influxWriteQps, ' req/s') },
+  ]
+  details.ingress_read = [
     { label: 'Total Query Rate', value: formatRate(totalReadQps, ' req/s') },
     { label: 'Query P99 Latency', value: formatDurationMs(queryP99Ms), level: p99Lvl },
-    { label: 'User Error Rate', value: formatRate(userErrorRate, '/s'), level: errorLevel },
-    ...(t.http4xxRate !== null || t.http5xxRate !== null
-      ? [
-          {
-            label: 'HTTP Errors (4xx / 5xx)',
-            value: `${formatRate(t.http4xxRate ?? 0)} / ${formatRate(t.http5xxRate ?? 0)}`,
-            level: maxLevel(http4xxLevel, getErrorLevel(t.http5xxRate, 1)),
-          },
-        ]
-      : []),
+    { label: 'HTTP SQL QPS', value: formatRate(t.httpSqlQps, ' req/s') },
+    { label: 'PromQL QPS', value: formatRate(t.promqlQps, ' req/s') },
+    { label: 'MySQL Query QPS', value: formatRate(t.mysqlQps, ' req/s') },
+    { label: 'PostgreSQL Query QPS', value: formatRate(t.pgQps, ' req/s') },
+    { label: 'gRPC Query QPS', value: formatRate(t.grpcQueryQps, ' req/s') },
+  ]
+  details.ingress_error = [
+    { label: 'User Error Rate (Total)', value: formatRate(userErrorRate, '/s'), level: errorLevel },
+    {
+      label: 'HTTP 4xx Errors (Client)',
+      value: formatRate(zeroIfLive(t.http4xxRate), '/s'),
+      level: http4xxLevel > 0 ? http4xxLevel : undefined,
+    },
+    {
+      label: 'HTTP 5xx Errors (Server)',
+      value: formatRate(zeroIfLive(t.http5xxRate), '/s'),
+      level: t.http5xxRate && t.http5xxRate > 0 ? getErrorLevel(t.http5xxRate, 1) : undefined,
+    },
+    {
+      label: 'Wire Protocol Errors (MySQL / PG / gRPC)',
+      value: formatRate(zeroIfLive(t.serversErrorRate), '/s'),
+      level: t.serversErrorRate && t.serversErrorRate > 0 ? getErrorLevel(t.serversErrorRate, 1) : undefined,
+    },
+    { label: 'Active MySQL Connections', value: t.mysqlConns !== null ? String(t.mysqlConns) : '—' },
+    { label: 'Active PostgreSQL Connections', value: t.pgConns !== null ? String(t.pgConns) : '—' },
+    { label: 'Auth Failures', value: formatRate(zeroIfLive(t.authFailureRate), '/s') },
   ]
 
   // F1 Protocols
@@ -561,9 +580,11 @@ export function buildInsightSnapshot(params: {
       level: levelByActivity(Boolean(otlpRows && otlpRows > 0)),
     },
   ]
+  const f1TotalQps = sumDefined(t.httpQps, t.grpcQps, t.mysqlQps, t.pgQps)
   const f1Level = errorLevel
   if (f1Level >= 3) pushAlert(f1Level, 'card-F1', 'F1', `Protocol err ${formatRate(userErrorRate)}`)
   details.F1 = [
+    { label: 'Total Protocol QPS (HTTP / gRPC / MySQL / PG)', value: formatRate(f1TotalQps, ' req/s') },
     { label: 'HTTP QPS / P99', value: `${formatRate(t.httpQps)} · ${formatDurationMs(t.httpP99Ms)}` },
     ...(t.http4xxRate !== null || t.http5xxRate !== null
       ? [
@@ -770,9 +791,11 @@ export function buildInsightSnapshot(params: {
   const putP99Ms = findP99(/^(put|puts|insert|inserts)$/i)
   const queryRegionP99Ms = findP99(/^(query|scan|get)$/i) ?? t.mitoScanP99Ms
   const regionFailRate = zeroIfLive(t.regionFailRate)
+  const d1TotalQps = sumDefined(putQps, bulkQps, queryQps)
   const d1Level = levelByErrorOrActivity(regionFailRate, 5, Boolean(putQps || queryQps))
   if (d1Level >= 5) pushAlert(5, 'card-D1', 'D1', `Region Fail ${formatRate(regionFailRate)}`)
   details.D1 = [
+    { label: 'Total Region QPS (Put + Bulk + Query)', value: formatRate(d1TotalQps, ' ops/s') },
     { label: 'Put QPS / P99', value: `${formatRate(putQps)} · ${formatDurationMs(putP99Ms)}` },
     { label: 'Bulk QPS', value: formatRate(bulkQps) },
     { label: 'Query QPS / P99', value: `${formatRate(queryQps)} · ${formatDurationMs(queryRegionP99Ms)}` },
@@ -867,8 +890,8 @@ export function buildInsightSnapshot(params: {
     )
   }
   details.D4 = [
-    { label: 'Write Rows Rate', value: formatRate(t.mitoWriteRowsRate ?? totalWriteRows, ' rows/s') },
     { label: 'Write Stage Total Avg', value: formatDurationMs(wWaterfall.totalAvgMs), level: d4Level },
+    { label: 'Write Rows Rate', value: formatRate(t.mitoWriteRowsRate ?? totalWriteRows, ' rows/s') },
     ...wWaterfall.stages.map((st) => ({ label: `Stage: ${st.stage}`, value: formatDurationMs(st.avgMs) })),
     { label: 'Write Stalling Count', value: String(stallingCount), level: stallingCount > 0 ? 4 : 2 },
     {
@@ -1133,8 +1156,21 @@ export function buildInsightSnapshot(params: {
 
   const d11Level: WatermarkLevel = caches.length > 0 ? maxLevel(...caches.map((c) => c.level)) : 0
   if (d11Level >= 3) pushAlert(d11Level, 'card-D11', 'D11', `Cache hit rate low`)
+  let coreCacheHitSum = 0
+  let coreCacheMissSum = 0
+  Object.keys(t.cacheHitByType).forEach((k) => {
+    if (!/_result$/.test(k)) coreCacheHitSum += t.cacheHitByType[k] ?? 0
+  })
+  Object.keys(t.cacheMissByType).forEach((k) => {
+    if (!/_result$/.test(k)) coreCacheMissSum += t.cacheMissByType[k] ?? 0
+  })
+  const coreCacheHitPct =
+    coreCacheHitSum + coreCacheMissSum > 0 ? (coreCacheHitSum / (coreCacheHitSum + coreCacheMissSum)) * 100 : null
   const totalSizeEvictions = Object.values(t.cacheSizeEvictionByType).reduce((acc, v) => acc + v, 0)
   details.D11 = [
+    ...(coreCacheHitPct !== null
+      ? [{ label: 'Core Cache Hit Rate (Weighted)', value: formatPercent(coreCacheHitPct), level: d11Level }]
+      : []),
     ...caches.map((c) => {
       const evictRate = t.cacheEvictionByType[c.type] ?? 0
       const sizeEvictRate = t.cacheSizeEvictionByType[c.type] ?? 0
@@ -1308,6 +1344,10 @@ export function buildInsightSnapshot(params: {
       level: getLevelHigherWorse(compMemPct),
     },
     {
+      label: 'Total Compaction I/O (In + Out)',
+      value: formatBytesPerSec(sumDefined(t.compactionInputBytesRate, t.compactionOutputBytesRate)),
+    },
+    {
       label: 'Compaction Input / Output',
       value: `${formatBytesPerSec(t.compactionInputBytesRate)} / ${formatBytesPerSec(t.compactionOutputBytesRate)}`,
     },
@@ -1391,6 +1431,10 @@ export function buildInsightSnapshot(params: {
     pushAlert(d13Level, 'card-D13', 'D13', d13Msg)
   }
   details.D13 = [
+    {
+      label: 'Total Storage I/O (Read + Write)',
+      value: formatBytesPerSec(sumDefined(opReadBytes, opWriteBytes)),
+    },
     { label: 'Read QPS / Bandwidth', value: `${formatRate(opReadQps)} · ${formatBytesPerSec(opReadBytes)}` },
     { label: 'Read P99 / TTFB P99', value: `${formatDurationMs(opReadP99Ms)} / ${formatDurationMs(opReadTtfbP99Ms)}` },
     { label: 'Write QPS / Bandwidth', value: `${formatRate(opWriteQps)} · ${formatBytesPerSec(opWriteBytes)}` },
@@ -1464,8 +1508,35 @@ export function buildInsightSnapshot(params: {
       ? getLevelHigherWorse(writeCachePct)
       : levelByActivity(Boolean(writeCacheBytes && writeCacheBytes > 0), 1)
   if (writeCacheLevel >= 3) {
-    pushAlert(writeCacheLevel, 'card-storage-wcache', 'storage', `Write Cache ${formatPercent(writeCachePct, 0)}`)
+    pushAlert(
+      writeCacheLevel,
+      'card-storage-wcache',
+      'storage_wcache',
+      `Write Cache ${formatPercent(writeCachePct, 0)}`
+    )
   }
+
+  let wcLimitDisplay = 'N/A (Local FS)'
+  if (writeCacheLimitBytes) {
+    wcLimitDisplay = formatBytes(writeCacheLimitBytes)
+  } else if (isObjectStore) {
+    wcLimitDisplay = 'Not Set (Limits)'
+  }
+
+  details.storage_wcache = [
+    { label: 'Storage Backend (OpenDAL)', value: backendLabel || 'Local FS' },
+    {
+      label: 'Local Write Cache Used',
+      value: writeCacheLimitBytes
+        ? `${formatBytes(writeCacheBytes)} / ${formatBytes(writeCacheLimitBytes)} (${formatPercent(writeCachePct, 1)})`
+        : formatBytes(writeCacheBytes),
+      level: writeCacheLevel,
+    },
+    { label: 'SST File Cache (`file`)', value: formatBytes(t.cacheBytesByType.file ?? null) },
+    { label: 'Index Cache (`index`)', value: formatBytes(t.cacheBytesByType.index ?? null) },
+    { label: 'Manifest Cache (`manifest`)', value: formatBytes(t.cacheBytesByType.manifest ?? null) },
+    { label: 'Configured Capacity Limit', value: wcLimitDisplay },
+  ]
 
   details.storage = [
     ...(backendLabel ? [{ label: 'Storage Backend (OpenDAL)', value: backendLabel }] : []),

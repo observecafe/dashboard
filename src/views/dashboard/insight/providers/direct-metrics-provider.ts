@@ -9,8 +9,8 @@ export const MIN_TREND_POINTS = 60
 export const MAX_TREND_POINTS = 1440
 export const BASELINE_MAX_AGE_MS = 5 * 60 * 1000
 const BASELINE_MAX_BYTES = 1_000_000
-const LEGACY_TREND_STORAGE_PREFIX = 'greptimedb_insight_trends_v1:'
-const TREND_STORAGE_PREFIX = 'greptimedb_insight_trends_v2:'
+const LEGACY_TREND_STORAGE_PREFIXES = ['greptimedb_insight_trends_v1:', 'greptimedb_insight_trends_v2:']
+const TREND_STORAGE_PREFIX = 'greptimedb_insight_trends_v3:'
 const BASELINE_STORAGE_PREFIX = 'greptimedb_insight_baseline_v1:'
 
 function stripPrometheusComments(text: string): string {
@@ -138,16 +138,11 @@ function sumStageMapMs(
   return any ? sum : null
 }
 
-function computePrimaryCacheHitPct(t: TelemetryMetrics): number | null {
-  const tryType = (type: string): number | null => {
-    const h = t.cacheHitByType[type] ?? 0
-    const m = t.cacheMissByType[type] ?? 0
-    return h + m > 0 ? (h / (h + m)) * 100 : null
-  }
-  const pageHit = tryType('page')
-  if (pageHit !== null) return pageHit
-  const sstHit = tryType('sst_meta')
-  if (sstHit !== null) return sstHit
+/**
+ * Weighted hit rate across all core Mito data/index caches (excluding dynamic `*_result` query caches).
+ * Always aggregates the same cache set so the trend series never jumps between different cache types.
+ */
+function computeCoreCacheHitPct(t: TelemetryMetrics): number | null {
   let totalHit = 0
   let totalMiss = 0
   Object.keys(t.cacheHitByType).forEach((k) => {
@@ -168,6 +163,8 @@ function extractTelemetryTrendValues(t: TelemetryMetrics): Record<string, number
   const logsDocs = sumDefinedValues(t.logsHttpRate, t.lokiLogsRate, t.esDocsRate)
   const totalWriteRows =
     t.ingestRowsRate ?? t.mitoWriteRowsRate ?? sumDefinedValues(t.prwSamplesRate, otlpRows, logsDocs)
+  const totalReadQps = sumDefinedValues(t.mysqlQps, t.pgQps, t.httpSqlQps, t.promqlQps, t.grpcQueryQps)
+  const userErrorRate = sumDefinedValues(t.serversErrorRate, t.http5xxRate, t.http4xxRate)
   const putQps = sumMatchingMap(t.regionReqQpsByType, /^(put|puts|insert|inserts|row_insert|row_inserts)$/i)
   const bulkQps = sumMatchingMap(t.regionReqQpsByType, /bulk/i)
   const queryQps = sumMatchingMap(t.regionReqQpsByType, /^(query|scan|get)$/i) ?? t.mitoScanQps
@@ -177,6 +174,11 @@ function extractTelemetryTrendValues(t: TelemetryMetrics): Record<string, number
       : null
   const opReadBytes = sumMatchingMap(t.opendalBytesByOp, /read/i)
   const opWriteBytes = sumMatchingMap(t.opendalBytesByOp, /write/i)
+  const writeCacheBytes = sumDefinedValues(
+    t.cacheBytesByType.file,
+    t.cacheBytesByType.index,
+    t.cacheBytesByType.manifest
+  )
 
   return {
     host_resources: t.processCpuPct,
@@ -184,6 +186,8 @@ function extractTelemetryTrendValues(t: TelemetryMetrics): Record<string, number
     process_heap: t.jemallocAllocatedBytes,
     process_fds: t.openFds,
     ingress: totalWriteRows,
+    ingress_read: totalReadQps,
+    ingress_error: userErrorRate,
     F1: sumDefinedValues(t.httpQps, t.grpcQps, t.mysqlQps, t.pgQps),
     F2: t.processListGauge,
     F3: t.prwSamplesRate,
@@ -202,14 +206,15 @@ function extractTelemetryTrendValues(t: TelemetryMetrics): Record<string, number
     D8: sumDefinedValues(t.compactionInputBytesRate, t.compactionOutputBytesRate),
     D9: sumStageMapMs(t.readStageAvgMs, { allowList: D9_READ_STAGES }),
     D10: maxDefinedValues(Object.values(t.indexApplyP99MsByType)),
-    D11: computePrimaryCacheHitPct(t),
+    D11: computeCoreCacheHitPct(t),
     D12: t.manifestP99Ms,
     D13: sumDefinedValues(opReadBytes, opWriteBytes),
-    D14: t.gcDeletedFilesRate ?? t.gcRunsRate,
+    D14: t.gcDeletedFilesRate,
     D16: threadsIdlePct,
+    storage_wcache: writeCacheBytes,
     FL1: t.flowDirtyWindows,
     FL2: t.flowBatchQueryP99Ms,
-    FL3: t.flowInRowsRate ?? t.flowOutRowsRate,
+    FL3: t.flowInRowsRate,
   }
 }
 
@@ -239,8 +244,10 @@ export class DirectMetricsProvider {
     this.totalSamples = 0
     this.lastSampleTs = 0
     this.available = null
-    // Drop v1 cached trends whose metric definitions/units changed in v2
-    removeKey(`${LEGACY_TREND_STORAGE_PREFIX}${this.hostKey}`, sessionStore())
+    // Drop legacy cached trends whose metric definitions/units changed in v3
+    LEGACY_TREND_STORAGE_PREFIXES.forEach((prefix) => {
+      removeKey(`${prefix}${this.hostKey}`, sessionStore())
+    })
     this.hydrateBaselineFromSession()
     this.hydrateTrendsFromSession()
   }
@@ -357,9 +364,11 @@ export class DirectMetricsProvider {
     this.upsertTrendPoint('process_memory', snapshot.process.memUsedBytes, ts)
     this.upsertTrendPoint('process_heap', snapshot.process.jemallocAllocatedBytes, ts)
     this.upsertTrendPoint('process_fds', snapshot.process.openFds, ts)
+    this.upsertTrendPoint('ingress_error', snapshot.ingress.userErrorRate, ts)
     this.upsertTrendPoint('F2', snapshot.frontend.f2.activeQueries, ts)
     this.upsertTrendPoint('D2', snapshot.datanode.d2.mitoRegions, ts)
     this.upsertTrendPoint('storage', snapshot.storage.totalDiskBytes, ts)
+    this.upsertTrendPoint('storage_wcache', snapshot.storage.writeCacheBytes, ts)
     this.persistTrendsToSession()
   }
 

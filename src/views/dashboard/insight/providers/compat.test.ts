@@ -615,21 +615,40 @@ opendal_operation_bytes_sum{operation="write",scheme="fs"} 599000
     expect(provider.getModuleTrend('host_resources').map((p) => p.value)).toEqual([30])
     expect(provider.getModuleTrend('F2').map((p) => p.value)).toEqual([1])
     expect(provider.getModuleTrend('storage').map((p) => p.value)).toEqual([2_500_000])
-    // Verify dedicated PROCESS sub-module Live Trends are recorded independently
+    // Verify dedicated PROCESS, Ingress Read/Error, and Local Write Cache Live Trends
     const p2 = new DirectMetricsProvider()
     p2.attachHost('http://localhost:4001')
-    vi.spyOn(axios, 'get').mockResolvedValueOnce(
-      [
-        'greptime_cgroups_memory_usage_bytes 4294967296',
-        'sys_jemalloc_allocated 536870912',
-        'process_open_fds 48',
-      ].join('\n') as any
-    )
+    vi.spyOn(axios, 'get')
+      .mockResolvedValueOnce(
+        [
+          'greptime_cgroups_memory_usage_bytes 4294967296',
+          'sys_jemalloc_allocated 536870912',
+          'process_open_fds 48',
+          'greptime_mito_cache_bytes{type="file"} 104857600',
+          'greptime_servers_http_sql_elapsed_count{db="public"} 10',
+          'greptime_servers_http_requests_elapsed_count{code="400",path="/v1/sql"} 2',
+        ].join('\n') as any
+      )
+      .mockResolvedValueOnce(
+        [
+          'greptime_cgroups_memory_usage_bytes 4294967296',
+          'sys_jemalloc_allocated 536870912',
+          'process_open_fds 48',
+          'greptime_mito_cache_bytes{type="file"} 104857600',
+          'greptime_servers_http_sql_elapsed_count{db="public"} 60',
+          'greptime_servers_http_requests_elapsed_count{code="400",path="/v1/sql"} 12',
+        ].join('\n') as any
+      )
     nowSpy.mockReturnValue(baseMs + 20_000)
     await p2.sample()
-    expect(p2.getModuleTrend('process_memory').map((p) => p.value)).toEqual([4294967296])
-    expect(p2.getModuleTrend('process_heap').map((p) => p.value)).toEqual([536870912])
-    expect(p2.getModuleTrend('process_fds').map((p) => p.value)).toEqual([48])
+    nowSpy.mockReturnValue(baseMs + 30_000)
+    await p2.sample()
+    expect(p2.getModuleTrend('process_memory')[0].value).toBe(4294967296)
+    expect(p2.getModuleTrend('process_heap')[0].value).toBe(536870912)
+    expect(p2.getModuleTrend('process_fds')[0].value).toBe(48)
+    expect(p2.getModuleTrend('storage_wcache')[0].value).toBe(104857600)
+    expect(p2.getModuleTrend('ingress_read').map((p) => p.value)).toEqual([5]) // (60-10)/10s
+    expect(p2.getModuleTrend('ingress_error').map((p) => p.value)).toEqual([1]) // (12-2)/10s
   })
 })
 
