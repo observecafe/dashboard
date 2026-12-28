@@ -6,20 +6,28 @@
 
 > **分布式集群说明**：当 Dashboard 连接到多节点分布式集群时，Insight 会通过 `information_schema.cluster_info` 自动识别集群拓扑，停止单机轮询，并展示友好的引导卡片提示使用独立的 Cluster Insight 集群诊断应用。
 
+---
+
 ## 核心能力
 
-- **聚焦单机内部架构视图**：
-  - 以 `.process-shell` 完整呈现单进程内部运行态：进程 CPU/内存与空闲线程条、本地控制面（`RaftEngine KV`、Procedure、DB、Table、Region 与总行数）、**Ingress 流量入口**、内嵌 **Frontend（`F1–F8`）**、内嵌 **Datanode · Mito（`D1–D14`、`D16` + 5 项后台任务）**、**Storage 存储层** 与内嵌 **Flownode（`BatchingEngine`）**。
-- **零外部依赖原生遥测采集**：
-  - 直接组合 GreptimeDB 原生 `GET /metrics`、`POST /v1/sql`（`information_schema`）与 `GET /config`，无需部署外部 Prometheus 抓取与回写链路。
-  - 当 `/metrics` 未开启或不可达时，自动优雅降级为 **仅 SQL（SQL Only）** 元数据视图（保留进程状态、库表/Region 统计、存储体积构成、Flow 列表与活跃查询）。
-- **双帧增量计算引擎 + 2 小时自适应会话趋势缓冲**：
-  - 内存中仅保留最近 **2 帧完整 `/metrics` 快照**（内存占用 `< 3 MB`），用于防 Counter 重置速率、直方图均值（`Δsum / Δcount`）和线性插值 P99 计算，并在首次加载 2 秒后执行快速二次采样立即出数。
-  - 按模块单独保存轻量标量 `{ ts, value }` 趋势历史，时间窗口最长 **2 小时**，并随当前刷新间隔自适应调整点数上限（`5s → 1440`、`10s → 720`、`30s → 240`）；通过 `sessionStorage` 按标签页与 `host` 隔离持久化，`F5` 刷新或切换 Dashboard 菜单后趋势曲线不丢失，且多标签页互不冲突。
-- **存储后端自动识别与弹性配额**：
-  - 自动识别 OpenDAL 底层存储后端（`S3`、`OSS`、`GCS`、`Azure`、`Local FS`），对象存储默认以 **弹性容量（Elastic）** 模式展示，同时支持手动配置 **Soft Quota（GB）** 软配额以启用水位百分比与告警着色，支持持续追踪本地写缓存（Write Cache）占用及一键 **从 `/config` 探测填充** 参考上限。
-- **L0–L5 水位健康度与 L3 钻取分析**：
-  - 全链路卡片与动态流量管道支持 6 级水位着色（`Idle` / `Low` / `Healthy` / `Elevated` / `High` / `Critical`），点击任意模块可打开 L3 `DetailDrawer` 查看明细指标与最近 2 小时会话趋势 Sparkline，并支持跳转至 **Visualization（Perses）**。
+- **单进程架构全景与深度资源监控**：
+  - **进程资源状态栏（`PROCESS`）**：实时展示 `Process CPU`（含核数配额）、`Memory`（`Cgroups` / `RSS` / `VSZ`）、`Heap (jemalloc)`（Allocated、Resident 与碎片率）、`Open FDs`（打开句柄 / `ulimit` 上限）及 `Idle Threads`（OS 线程数与各 Tokio 线程池明细）。每个资源组件均配备独立 L3 详情抽屉、专属 Live Trend 指标、顶部告警聚合（`>= L3`）与 `Locate:` 一键定位闪烁。
+  - **全链路内部拓扑**：直观呈现本地控制面（`RaftEngine KV`、Procedure、DB、Table、Region 与总行数）、**Ingress 流量入口**（读写吞吐、按协议拆解、错误率、MySQL/PG 活跃连接）、内嵌 **Frontend**（协议接入、准入与会话、带底色区分的写入通道与读取通道、元数据缓存）、内嵌 **Datanode · Mito**（Region Server、引擎分布、`W0–W7` Worker 队列、写入链路、Raft WAL、写缓冲、扫描、索引、缓存矩阵、5 项后台任务胶囊、OpenDAL 存储访问层）、**Storage 存储层**（数据构成与本地写缓存）及内嵌 **Flownode（`BatchingEngine`）**。
+  - **快捷上下文跳转**：顶部状态栏支持点击版本号直达对应 GitHub Release Tag 页面，并支持直接点击 `/metrics (Direct)` 跳转查看原始指标。
+- **零外部依赖原生遥测与优雅降级**：
+  - 直接组合 GreptimeDB 原生 `GET /metrics`、`POST /v1/sql`（`information_schema`）与 `GET /config`，无需部署外部 Prometheus 或监控回写链路。
+  - 当 `/metrics` 未开启、返回 `502`/`404` 或进程短暂不可达时，自动优雅降级为 **仅 SQL（SQL Only）** 元数据视图，并在 `/metrics` 恢复后免刷新自动切回 `/metrics (Direct)`。
+- **双帧增量计算引擎 + 2 小时自适应趋势缓冲 + F5 平滑续接**：
+  - 内存中仅保留最近 **2 帧完整 `/metrics` 快照**（`< 3 MB`），完成防 Counter 重置速率、直方图均值（`Δsum / Δcount`）和线性插值 P99 计算，并在冷启动 2 秒后执行快速二次采样立即出数。
+  - 同步持久化 60 秒滑动窗口基线锚点（内置 `1 MB` 体积保护阈值）与最长 **2 小时** 的按模块轻量标量 `{ ts, value }` 趋势历史，随刷新间隔自适应调整点数上限（`5s → 1440`、`10s → 720`、`30s → 240`）；按标签页与 `host` 隔离存储在 `sessionStorage` 中，`F5` 刷新不会出现零速率骤降，多标签页互不干扰。
+- **存储后端自动识别、本地写缓存与弹性软配额**：
+  - 严格基于存储协议推断 OpenDAL 底层后端（`S3`、`OSS`、`GCS`、`Azure`、`Local FS`）。
+  - Local FS 下 `Local Write Cache` 明确展示为 **`Off · Disabled (Local FS)`**；对象存储下实时显示缓存水位（`<1%`..`100%`）与自动探测容量。
+  - 对象存储默认以 **弹性容量（Elastic）** 模式展示，同时支持配置 **Soft Quota（GB）** 软配额以启用水位告警；首次连接及同主机重启（进程 `startTimeMs` 或 `opendalScheme` 变化）时自动重探 `GET /config` 刷新参考上限。
+- **L0–L5 水位健康度、`Locate:` 定位与 36 个 L3 抽屉全覆盖**：
+  - 与 GreptimeDB Dashboard 浅色主题一致的 6 级水位色阶（`Idle` / `Low` / `Healthy` / `Elevated` / `High` / `Critical`），覆盖所有卡片、后台任务胶囊、`PROCESS` 资源条与动态流量管道。
+  - 顶部告警计数（`Critical` / `Warning`）与 `Locate:` 按钮可自动滚动并高亮闪烁当前最高严重级别的异常模块或进程资源。
+  - **全部 36 个可点击卡片、胶囊与资源组件**均配备独立 L3 `DetailDrawer`，展示精准的模块专属 Live Trend 核心指标折线与明细表，并支持跳转至 **Visualization（Perses）**。
 
 ---
 
@@ -39,7 +47,7 @@ flowchart LR
 
   subgraph PROVIDERS["2. 数据提供层 (insight/providers/)"]
     INFO["info-schema-provider.ts (Schema 驱动表发现)"]
-    DIRECT["direct-metrics-provider.ts (双帧缓冲 + 2h 标量趋势)"]
+    DIRECT["direct-metrics-provider.ts (双帧缓冲 + 60s 锚点 + 2h 趋势)"]
     SESSION["sessionStorage (按标签页与 Host 隔离)"]
   end
 
@@ -51,8 +59,8 @@ flowchart LR
 
   subgraph UI["4. 轮询编排与视图层"]
     HOOK["use-insight-engine.ts & use-insight-settings.ts"]
-    VIEW["index.vue (.process-shell / 集群提示卡片)"]
-    DRAWER["L3 DetailDrawer 与 LimitsModal"]
+    VIEW["index.vue (PROCESS / 拓扑视图 / 集群引导卡)"]
+    DRAWER["36 个 L3 DetailDrawer 与 LimitsModal"]
   end
 
   SQL --> INFO
@@ -72,11 +80,11 @@ flowchart LR
 
 **各层职责说明**：
 
-- **接口层（`src/api/insight.ts`）**：统一收口所有 HTTP 请求（`/v1/sql`、`/metrics`、`/config`），默认开启 `suppressErrorToast: true` 与超时控制，确保后台遥测轮询不会干扰 Dashboard 其他页面。
-- **元数据采集（`info-schema-provider.ts`）**：每个 Host 仅查询一次 `information_schema.columns` 探测可用系统表与字段；优先读取 `cluster_info` 判断 `standalone` / `cluster`，若为分布式集群则提前返回、不触发额外单机 SQL；否则并发读取 `region_statistics`、`schemata`、`tables`、`procedure_info`、`flows`、`compaction_tasks`（`v1.4+`）及 `process_list`。
-- **单机直采与趋势引擎（`direct-metrics-provider.ts` + `prom-text-parser.ts`）**：解析 Prometheus `0.0.4` 文本并仅在 `MetricsRingBuffer(2)` 中保留最近 2 帧完成速率、直方图均值及线性插值 P99 计算；维护 2 小时按刷新间隔自适应点数的轻量标量趋势表（`computeAdaptiveTrendCap`），并通过 `@/utils/storage` 同步读写 `sessionStorage`；同时提供按 TOML Section 感知的 `GET /config` 上限解析器（`parseRunningConfigLimits`）。
-- **快照与水位引擎（`telemetry.ts` + `snapshot-builder.ts`）**：汇总 `InfoSchemaData`、`TelemetryMetrics` 和本地持久化的 `InsightLimits`，产出不可变 `InsightSnapshot`，包含 L0–L5 健康水位、管道流速、告警列表及 L3 抽屉明细。
-- **轮询编排层（`use-insight-engine.ts`）**：负责刷新调度（`5s` / `10s` / `30s` / 暂停）、跨路由切换时的按 Host Provider 复用、`/metrics` 首次 2 秒快速二次采样、页面隐藏自动暂停/恢复（`document.hidden`），以及检测到分布式集群时的自动停轮询短路。
+- **接口层（`src/api/insight.ts`）**：统一收口所有 HTTP 请求（`/v1/sql`、`/metrics`、`/config`），默认开启 `suppressErrorToast: true` 与超时控制，确保后台轮询不会干扰 Dashboard 其他页面。
+- **元数据采集（`info-schema-provider.ts`）**：每个 Host 仅查询一次 `information_schema.columns` 探测可用系统表与字段（后端版本切换时自动失效重探）；优先读取 `cluster_info` 判断 `standalone` / `cluster`，检测到分布式集群即提前返回；否则并发读取 `region_statistics`、`schemata`、`tables`、`procedure_info`、`flows`、`compaction_tasks`（`v1.4+`）及 `process_list`。
+- **单机直采与趋势引擎（`direct-metrics-provider.ts` + `prom-text-parser.ts`）**：解析 Prometheus `0.0.4` 文本并仅在 `MetricsRingBuffer(2)` 中保留最近 2 帧完成速率、直方图均值及线性插值 P99 计算；提取全部 36 个抽屉的专属核心趋势标量（`extractTelemetryTrendValues`）并维护 2 小时自适应 `sessionStorage` 趋势缓冲（`computeAdaptiveTrendCap`）与 60s 基线锚点（内置 `1 MB` 防超限保护）；同时提供按 TOML Section 感知的 `/config` 上限解析器（`parseRunningConfigLimits`）与防陈旧探测键（`buildConfigProbeKey`）。
+- **快照与水位引擎（`telemetry.ts` + `snapshot-builder.ts`）**：汇总 `InfoSchemaData`、`TelemetryMetrics` 和生效中的 `InsightLimits`，产出不可变 `InsightSnapshot`，驱动 L0–L5 水位、告警优先级排序、`Locate:` 定位目标、管道动画及 36 个 L3 抽屉明细。
+- **轮询编排层（`use-insight-engine.ts`）**：负责刷新调度（`5s` / `10s` / `30s` / 暂停）、跨路由切换的按 Host Provider 复用、首次 2 秒快速二次采样、同主机重启/切换存储后端自动重探 `/config`、页面隐藏自动暂停/恢复（`document.hidden`），以及检测到分布式集群时的停轮询短路。
 
 ### 数据采集与降级流程
 
@@ -87,64 +95,84 @@ flowchart TD
 
   MODE -- "集群模式 (>1 节点或非 STANDALONE 角色)" --> NOTICE["停止轮询并展示单机专属引导卡片"]
   MODE -- "单机模式 (1 个 STANDALONE 节点)" --> META["并发拉取 region_statistics / tables / procedures / flows / process_list"]
-  META --> M1["拉取 GET /metrics -> MetricsRingBuffer(2) + 2h 标量趋势"]
-  M1 -- "成功" --> DIR["生效: /metrics 直连 + 可选 /config 探测"]
-  M1 -- "404 / 不可达" --> SQL_ONLY["生效: 仅 SQL 降级视图（元数据与存储构成）"]
+  META --> M1["拉取 GET /metrics -> MetricsRingBuffer(2) + 60s 锚点 + 2h 趋势"]
+  M1 -- "成功" --> DIR["生效: /metrics 直连 + 启动/变更自动探测 /config"]
+  M1 -- "404 / 502 / 不可达" --> SQL_ONLY["生效: 仅 SQL 降级视图（元数据与存储构成）"]
 ```
 
 #### 单机版数据采集步骤说明
 
-1. **拓扑识别与元数据快照**：`fetchInfoSchemaData()` 首次按 Host 探测 `information_schema.columns`，随后读取 `cluster_info`。若检测到多节点或分布式角色（`METASRV` / `FRONTEND` / `DATANODE` / `FLOWNODE`），Insight 会立即停止轮询并展示集群提示卡片；若为单机节点，则并发采集进程 CPU/内存、库/表/Region 数量、SST/Index/Manifest/Memtable 体积、Flow 列表、Compaction 任务（`v1.4+`）及活跃查询。
-2. **双帧 `/metrics` 增量计算**：`DirectMetricsProvider.sample()` 每次仅发起 1 次 `GET /metrics` 请求，解析原始 Prometheus 文本并压入 2 帧 `MetricsRingBuffer(2)`。首次采到第 1 帧后，`use-insight-engine.ts` 会在 **2 秒后快速采样第 2 帧**，让写入/查询速率与 P99 延迟立即出数，之后恢复为所选刷新间隔（默认 `10s`）。
-3. **2 小时自适应趋势缓冲（`sessionStorage`）**：每次成功采样后，按模块追加 1 个轻量 `{ ts, value }` 标量点（约 25 条序列），裁剪超过 `2h` 的过期点并按当前刷新间隔自适应限长（`5s → 1440`、`10s → 720`、`30s → 240`）；同时以紧凑 `[tsSec, value]` 元组形式按 `host` 写入 `sessionStorage`，确保刷新页面（`F5`）或切换左侧菜单时 L3 趋势折线完整保留，且多标签页各自独立互不干扰。
-4. **按需 `/config` 上限探测**：点击 **上限设置 → 从 `/config` 探测填充** 时请求 `GET /config`，分别解析 `[storage]`、`[region_engine.mito]` 与 `[query]` 配置段，精准回填 `writeBufferMB`、`queryMemoryMB`、`scanMemoryMB` 以及（仅启用本地写/读缓存时）`writeCacheGB`。
+1. **拓扑识别与元数据快照**：`fetchInfoSchemaData()` 首次按 Host 探测 `information_schema.columns`（若检测到后端版本变化会自动重置缓存重探），随后读取 `cluster_info`。若检测到多节点或分布式角色，Insight 立即停止轮询并展示集群提示卡片；若为单机节点，则并发采集进程资源、库/表/Region 数量、存储构成、Flow、Compaction 任务（`v1.4+`）及活跃查询。
+2. **双帧 `/metrics` 增量计算**：`DirectMetricsProvider.sample()` 每次仅发起 1 次 `GET /metrics` 请求并压入 `MetricsRingBuffer(2)`。无基线锚点冷启动时，`use-insight-engine.ts` 会在 **2 秒后快速采样第 2 帧** 让吞吐速率与 P99 延迟立即出数，之后按配置间隔持续刷新（默认 `10s`）。
+3. **2 小时自适应趋势与 F5 平滑续接（`sessionStorage`）**：每次采样为所有 36 个抽屉追加 1 个轻量 `{ ts, value }` 点，裁剪超 2 小时历史并按刷新间隔限长（`5s → 1440`、`10s → 720`、`30s → 240`）；同时写入紧凑 60s 基线锚点（`/metrics` 超过 `1 MB` 时自动跳过写入），确保 `F5` 刷新后不出现零速率跌落且多标签页互相隔离。
+4. **自动与按需 `/config` 上限探测**：首次连接、同主机进程重启或切换存储后端时（由 `buildConfigProbeKey` 感知 `startTimeMs` 与 `opendalScheme`），自动探测 `GET /config` 解析 `[storage]`、`[region_engine.mito]` 与 `[query]` 段回填参考上限；亦可在 **上限设置（Limits）** 弹窗中手动调整或配置对象存储软配额 `Soft Quota (GB)`。
 
 ---
 
 ## 实机运行截图展示
 
-### 1. 单机实时总览（Local FS + 活跃 Flownode）
+### 1. 单机实时总览（MinIO S3 + 全协议稳态负载）
 
-单机 GreptimeDB `v1.4.0-beta.3` 实机视图，完整呈现本地控制面、Ingress、Frontend（`F1–F8`）、Datanode（`D1–D14`、`D16` + 5 项后台任务）、Local FS Parquet SST 存储分布以及内嵌 Flownode（`1 active flows`）：
+单机 GreptimeDB `v1.4.0-beta.3` + MinIO S3 实机视图，完整展示全部 6 类协议写入（`Prom RW`、`OTLP`、`Logs / Loki / ES`、`SQL / Influx / gRPC`、`MySQL`、`PG`）、内嵌 `Flownode`、Metric 逻辑/物理 Region、`Inverted`/`Bloom` 索引延迟、缓存矩阵、`Elastic` S3 存储与 `Local Write Cache`：
+
+![单机 MinIO S3 实时总览](./screenshots/standalone-s3-overview.png)
+
+### 2. 单机实时总览（Local FS + 活跃 Flownode）
+
+Local FS 存储下 `Local Write Cache` 清晰标识为 `Off · Disabled (Local FS)`，同时展示活跃 `Flownode` 连续聚合（脏窗口、批查询耗时、输入/输出吞吐）与 `Parquet SST` L0/L1 分层统计：
 
 ![单机 Local FS 实时总览](./screenshots/standalone-local-fs-overview.png)
 
-### 2. 单机模式（MinIO S3 + `/config` 自动探测）
+### 3. L3 详情抽屉与 2 小时实时趋势折线
 
-在 S3 对象存储后端下展示弹性容量（`Elastic`）、本地写缓存占用，并通过 **从 `/config` 探测填充** 自动读取参考上限：
+点击任意一个模块卡片、后台任务胶囊或顶部 `PROCESS` 资源项，即可打开专属 L3 `DetailDrawer` 查看精细指标明细与该模块对应的核心 Live Trend 趋势曲线：
 
-![单机 S3 与 /config 自动探测](./screenshots/standalone-s3-config-probe.png)
+![L3 详情抽屉与实时趋势折线](./screenshots/standalone-l3-drawer.png)
+
+### 4. 多重并发故障诊断视图（`4 Critical · 2 Warning` + `Locate:` 定位闪烁）
+
+在 6 路并发故障注入下（S3 `503 SlowDown`、`Open FDs > 80%`、Flow Sink 缺失、MySQL 协议报错、`Soft Quota 100%`），各链路精准升级为 L3–L5 水位着色，点击顶部 `Locate:` 自动定位并闪烁高亮最高优先级异常模块：
+
+![多重并发故障与 Locate 定位](./screenshots/standalone-fault-multi-alert.png)
+
+### 5. 简体中文界面总览（`透视`）
+
+完整中/英/日三语国际化支持（`en-US`、`zh-CN`、`ja-JP`），以下为 MinIO S3 环境下的简体中文实时视图：
+
+![简体中文透视实时总览](./screenshots/standalone-zh-cn-overview.png)
 
 ---
 
-## GreptimeDB v1.0+ 单机兼容性矩阵
+## GreptimeDB v1.0+ 兼容性矩阵与自动化验证
 
-Insight **零修改 GreptimeDB 后端代码**，已在单机 GreptimeDB `v1.0.0` 至 `v1.4.0-beta.3` 下完成端到端实机验证：
+Insight **零修改 GreptimeDB 后端代码**，已通过 **78 轮全自动 Playwright + Docker 集成测试**（**24 轮基线回归 `R01–R24`** + **54 轮极端混沌与故障注入 `E01–E54`**，**78 / 78 全部通过**）以及 **120 套 Vitest 单元测试（1,010 项测试全部通过）**：
 
-| GreptimeDB 版本 | 单机（Local FS） | 单机（MinIO S3） | 版本差异适配说明 |
+| GreptimeDB 版本 | 单机（Local FS） | 单机（MinIO S3） | 核心验证点与版本差异适配说明 |
 | --- | :---: | :---: | --- |
-| `v1.0.0` | PASS | PASS | 缺失的 `D3 In-flight`、`D11` 容量指标与 `compaction_tasks` 表平滑降级为 `—` |
-| `v1.1.4` | PASS | — | `0` 条 SQL/JS 报错；全部 P99 与 Flownode 延迟正常展示 |
-| `v1.2.1` | PASS | — | 完整单机 `/metrics` + `information_schema` 兼容 |
-| `v1.3.3` | PASS | — | 完整单机 `/metrics` + `information_schema` 兼容 |
-| `v1.4.0-beta.2` | PASS | PASS | 完整指标覆盖（含 `D3 In-flight`、`D11` 各缓存 `/capacity`、`compaction_tasks`） |
-| `v1.4.0-beta.3` | PASS | — | 全量指标 + `0` 条 HTTP/SQL/JS 报错；已实机验证 2 小时自适应 `sessionStorage` L3 趋势缓冲 |
+| `v1.0.0` | PASS | PASS | 缺失的 `D3 In-flight`、`D11` 容量指标与 `compaction_tasks` 表平滑降级为 `—`；复杂 JOIN 与 S3 验证通过 |
+| `v1.1.4` | PASS | PASS | 全部 P99、Flownode 与 S3 `503`/高延迟混沌场景 `0` SQL/JS 报错 |
+| `v1.2.1` | PASS | PASS | 完整单机 `/metrics` + `information_schema` + 复杂 JOIN 回归通过 |
+| `v1.3.3` | PASS | PASS | 双 Critical（S3 `503` + 软配额 `>95%`）及免刷新热切换 `v1.4 S3 → v1.3.3 FS` 验证通过 |
+| `v1.4.0-beta.2` | PASS | PASS | 全量指标覆盖（含 `D3 In-flight`、`D11` 各缓存 `/capacity`、`compaction_tasks`） |
+| `v1.4.0-beta.3` | PASS | PASS | 36/36 L3 抽屉全扫、6 路并发故障风暴、S3 代理混沌（抖动/夯住/503/500/403/507/TCP 断连/限速）、OOM-Kill `137`、`EMFILE` 与 116s 耐久测试全通过 |
 
-内置的核心跨版本防护机制：
+内置的核心跨版本与稳定性防护：
 
-- **基于 Schema 的 `information_schema` 自动发现**：每个 Host 仅查询一次 `information_schema.columns`，确保仅高版本存在的系统表（如 `v1.4` 新增的 `compaction_tasks`）不会在 `v1.0–v1.3` 上发起查询。
-- **按 TOML Section 感知的 `/config` 上限探测**：分别解析 `[storage]`、`[region_engine.mito]` 与 `[query]`，避免 Local FS（`type = "File"` 且 `enable_write_cache = false`）被误填 `5 GB` 写缓存上限，并在 S3 模式下优先采用 `write_cache_size` 而非 `[storage].cache_capacity`。
-- **OpenDAL 存储后端严格隔离**：推断 Storage 后端时仅统计对象存储与文件系统协议（`s3`、`oss`、`gcs`、`azblob`、`fs`），避免内部辅助 OpenDAL 流量导致后端类型误判。
+- **Schema 驱动的 `information_schema` 发现与热切换重置**：按 Host 仅探测一次系统表列清单，后端版本变化时自动清空缓存重探。
+- **Section 感知与重启感知的 `/config` 探测**：分别解析 `[storage]`、`[region_engine.mito]`、`[query]`，并在进程 `startTimeMs` 或 `opendalScheme` 变化时自动重探，确保同主机重启修改配置后不留陈旧上限。
+- **精准的 `Metadata & Caches` 命中率**：剔除虚拟 `information_schema` 与 schema 查找缓存的噪音未命中，并对冷启动低流量阶段做防误报保护。
+- **完整的 OpenDAL 异常覆盖**：同时纳入操作级错误与 HTTP 连接 / `5xx` 错误计数，确保 S3 断网、超时、限流与权限拒绝第一时间升级为 Critical。
+- **进程级资源告警与极限抗压**：`Process CPU`、`Memory`、`Open FDs`、`Idle Threads` 全面接入顶部告警与 `Locate:` 高亮定位，在真实容器 `OOM-Kill (Exit 137)` 与 `100% EMFILE` 场景下前端零崩溃并支持重启后自动恢复。
 
 ---
 
 ## To-Do：后续可在 GreptimeDB 侧补充的监控指标
 
-当前 Insight 在不修改任何 GreptimeDB 代码的前提下即可完整运行（已端到端验证 `v1.0.0`–`v1.4.0-beta.3`）。为了消除剩余的手动参考上限配置与前端兜底逻辑，建议后续在 `GreptimeTeam/greptimedb` 中按以下优先级补充指标：
+当前 Insight 在不修改任何 GreptimeDB 代码的前提下即可完整运行（已端到端验证 `v1.0.0`–`v1.4.0-beta.3`）。为了消除剩余的 `/config` 探测与前端兜底逻辑，建议后续在 `GreptimeTeam/greptimedb` 中按以下优先级补充指标：
 
 ### P0 — 缺失的容量 / 上限 Gauge（自动水位分母）
 
-GreptimeDB 已对请求内存（`greptime_servers_request_memory_limit_bytes`）和 Compaction 内存（`greptime_mito_compaction_memory_limit_bytes`）采用 `*_limit_bytes` 规范。为其余资源池暴露对称上限指标后，Insight 即可开箱即用地自动计算精确使用率，无需手动在 **上限设置（Limits）** 中填写：
+GreptimeDB 已对请求内存（`greptime_servers_request_memory_limit_bytes`）和 Compaction 内存（`greptime_mito_compaction_memory_limit_bytes`）采用 `*_limit_bytes` 规范。为其余资源池暴露对称上限指标后，Insight 即可开箱即用地自动计算精确使用率，无需依赖 `/config` 探测或手动配置 **上限设置（Limits）**：
 
 - [ ] **D6 全局写缓冲上限**（`src/mito2/src/metrics.rs`、`src/mito2/src/config.rs`）：与现有 `greptime_mito_write_buffer_bytes` 配套暴露 `greptime_mito_write_buffer_limit_bytes`（`global_write_buffer_size`）与 `greptime_mito_write_buffer_reject_limit_bytes`（`global_write_buffer_reject_size`）。
 - [ ] **D11 / Storage 本地写缓存容量上限**（`src/mito2/src/metrics.rs`、`src/mito2/src/cache/write_cache.rs`）：在现有 `page` 和 `index_content` 之外，为 `greptime_mito_cache_capacity_bytes` 补充 `type="file"`（以及 `manifest` / `sst_meta` / `index_metadata`）条目。
