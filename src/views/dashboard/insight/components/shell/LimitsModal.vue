@@ -3,6 +3,7 @@
     :visible="visible"
     :title="$t('insight.limits.title')"
     :width="440"
+    popup-container=".insight-page"
     @ok="handleSave"
     @cancel="$emit('close')"
   >

@@ -17,7 +17,12 @@
         <!-- Refresh Interval Selector -->
         <div class="toolbar-control">
           <span class="live-dot" :class="{ 'is-live': settings.refreshIntervalMs > 0 }" />
-          <a-select v-model="settings.refreshIntervalMs" size="small" :style="{ width: '96px' }">
+          <a-select
+            v-model="settings.refreshIntervalMs"
+            size="small"
+            popup-container=".insight-page"
+            :style="{ width: '96px' }"
+          >
             <a-option :value="5000">5s</a-option>
             <a-option :value="10000">10s</a-option>
             <a-option :value="30000">30s</a-option>
@@ -45,7 +50,7 @@
         </a-button>
 
         <!-- Fullscreen Toggle -->
-        <a-button size="small" type="outline" @click="toggleFullscreen">
+        <a-button size="small" :type="isFullscreen ? 'primary' : 'outline'" @click="toggleFullscreen">
           {{ $t('insight.fullscreen') }}
         </a-button>
       </div>
@@ -462,6 +467,7 @@
   const scalerRef = ref<HTMLElement | null>(null)
   const fitScale = ref(false)
   const scaleFactor = ref(1)
+  const isFullscreen = ref(false)
   const limitsModalVisible = ref(false)
   const flashingCardId = ref<string | null>(null)
 
@@ -596,22 +602,47 @@
     if (fitScale.value) recomputeFitScale()
   }
 
+  interface WebkitDocument extends Document {
+    webkitFullscreenElement?: Element | null
+    webkitExitFullscreen?: () => Promise<void> | void
+  }
+
+  interface WebkitHTMLElement extends HTMLElement {
+    webkitRequestFullscreen?: () => Promise<void> | void
+  }
+
+  function getFullscreenElement(): Element | null {
+    const doc = document as WebkitDocument
+    return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null
+  }
+
+  function handleFullscreenChange() {
+    isFullscreen.value = Boolean(getFullscreenElement())
+    handleWindowResize()
+  }
+
   onMounted(() => {
     window.addEventListener('resize', handleWindowResize)
-    document.addEventListener('fullscreenchange', handleWindowResize)
+    document.addEventListener('fullscreenchange', handleFullscreenChange)
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange)
   })
 
   onBeforeUnmount(() => {
     window.removeEventListener('resize', handleWindowResize)
-    document.removeEventListener('fullscreenchange', handleWindowResize)
+    document.removeEventListener('fullscreenchange', handleFullscreenChange)
+    document.removeEventListener('webkitfullscreenchange', handleFullscreenChange)
   })
 
   function toggleFullscreen() {
     if (!pageRef.value) return
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => undefined)
+    const doc = document as WebkitDocument
+    const el = pageRef.value as WebkitHTMLElement
+    if (getFullscreenElement()) {
+      const exitFn = doc.exitFullscreen?.bind(doc) ?? doc.webkitExitFullscreen?.bind(doc)
+      if (exitFn) Promise.resolve(exitFn()).catch(() => undefined)
     } else {
-      pageRef.value.requestFullscreen?.().catch(() => undefined)
+      const reqFn = el.requestFullscreen?.bind(el) ?? el.webkitRequestFullscreen?.bind(el)
+      if (reqFn) Promise.resolve(reqFn()).catch(() => undefined)
     }
   }
 
@@ -659,6 +690,7 @@
     --ins-pipe-rate-fs: 11px;
     --ins-pipe-sub-fs: 9.5px;
 
+    position: relative;
     display: flex;
     flex-direction: column;
     height: 100%;
@@ -666,6 +698,13 @@
     background: var(--gpt-bg-app);
     color: var(--gpt-text-primary);
     overflow: hidden;
+
+    &:fullscreen,
+    &:-webkit-full-screen {
+      background: var(--gpt-bg-app);
+      width: 100%;
+      height: 100%;
+    }
 
     @media (min-width: 1800px) {
       --ins-stage-gap: 14px;

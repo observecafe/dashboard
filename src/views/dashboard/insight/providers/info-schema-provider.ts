@@ -52,6 +52,23 @@ function toStr(v: unknown): string {
   return String(v)
 }
 
+/**
+ * Safari/WebKit JavaScriptCore rejects space-separated SQL timestamps like
+ * "2026-12-29 07:31:00" in older versions; normalize to ISO-8601 first.
+ */
+export function parseSqlTimestampMs(raw: unknown): number | null {
+  const num = toNumber(raw)
+  if (num !== null && num > 0) {
+    return num < 1e12 ? Math.round(num * 1000) : Math.round(num)
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const normalized = raw.trim().replace(/^(\d{4}-\d{2}-\d{2})\s+/, '$1T')
+    const parsed = Date.parse(normalized)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return null
+}
+
 const UNSUPPORTED_TTL_MS = 60 * 60 * 1000
 
 function unsupportedStorageKey(hostKey: string): string {
@@ -213,14 +230,7 @@ export async function fetchInfoSchemaData(hostKey: string): Promise<InfoSchemaDa
         data.addr = toStr(getVal(primaryRow, 'peer_addr'))
         data.version = toStr(getVal(primaryRow, 'version'))
         data.gitCommit = toStr(getVal(primaryRow, 'git_commit'))
-        const rawStart = getVal(primaryRow, 'start_time')
-        const startNum = toNumber(rawStart)
-        if (startNum !== null && startNum > 0) {
-          data.startTimeMs = startNum < 1e12 ? Math.round(startNum * 1000) : Math.round(startNum)
-        } else if (typeof rawStart === 'string' && rawStart) {
-          const parsed = Date.parse(rawStart)
-          if (Number.isFinite(parsed)) data.startTimeMs = parsed
-        }
+        data.startTimeMs = parseSqlTimestampMs(getVal(primaryRow, 'start_time'))
         data.uptime = toStr(getVal(primaryRow, 'uptime'))
         data.cpuUsedMillicores = toNumber(getVal(primaryRow, 'cpu_usage_millicores'))
         data.cpuTotalMillicores = toNumber(getVal(primaryRow, 'total_cpu_millicores'))

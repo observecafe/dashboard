@@ -129,7 +129,7 @@
               </span>
             </div>
             <StageWaterfall :segments="data.d4.stages" :fallback-labels="['prepare', 'write_wal', 'memtable']" />
-            <div class="kv-row tabular" style="margin-top: 6px">
+            <div class="kv-row d4-stats-row tabular" style="margin-top: 6px">
               <span class="kv-v kv-v--bold">{{ formatRate(data.d4.writeRowsRate, ' rows/s') }}</span>
               <span
                 class="kv-v kv-v--bold"
@@ -461,6 +461,11 @@
 
   .kv-k--nowrap {
     white-space: nowrap;
+  }
+
+  .d4-stats-row {
+    flex-wrap: wrap;
+    row-gap: 2px;
   }
 
   .d13-bar {

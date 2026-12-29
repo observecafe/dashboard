@@ -3,6 +3,7 @@ import axios from 'axios'
 import { isUnsupportedSqlError } from '@/api/insight'
 import { MODULE_SPECS } from '../spec/modules'
 import { buildGreptimeReleaseUrl } from '../spec/github-links'
+import { parseSqlTimestampMs } from './info-schema-provider'
 import { buildInsightSnapshot, createEmptyTelemetry } from './snapshot-builder'
 import {
   BASELINE_MAX_AGE_MS,
@@ -804,5 +805,15 @@ describe('buildConfigProbeKey (hot-restart & storage backend switch)', () => {
     )
     expect(k1).toBe(kSame)
     expect(kRestarted).not.toBe(k1)
+  })
+})
+
+describe('parseSqlTimestampMs (Safari/WebKit strict ISO timestamp parsing)', () => {
+  it('parses numeric seconds/milliseconds and space-separated SQL timestamps', () => {
+    expect(parseSqlTimestampMs(1_760_000_000)).toBe(1_760_000_000_000)
+    expect(parseSqlTimestampMs(1_760_000_000_123)).toBe(1_760_000_000_123)
+    expect(parseSqlTimestampMs('2026-12-29 07:31:00Z')).toBe(Date.parse('2026-12-29T07:31:00Z'))
+    expect(parseSqlTimestampMs('2026-12-29 07:31:00')).toBe(Date.parse('2026-12-29T07:31:00'))
+    expect(parseSqlTimestampMs('')).toBeNull()
   })
 })

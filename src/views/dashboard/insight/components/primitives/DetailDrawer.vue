@@ -1,5 +1,12 @@
 <template>
-  <a-drawer :visible="visible" :width="440" :footer="false" unmount-on-close @cancel="$emit('close')">
+  <a-drawer
+    :visible="visible"
+    :width="440"
+    :footer="false"
+    popup-container=".insight-page"
+    unmount-on-close
+    @cancel="$emit('close')"
+  >
     <template #title>
       <div class="drawer-head">
         <div class="drawer-head__row">
