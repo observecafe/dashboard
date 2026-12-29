@@ -97,7 +97,6 @@ export default {
   'insight.status.warningCount': '{count} Warning',
   'insight.status.locate': 'Locate: {label}',
   'insight.status.lastRefresh': 'Updated',
-  'insight.status.unsupported': 'Not exposed in this GreptimeDB version',
   'insight.drawer.trendTitle': 'Live Trend',
   'insight.drawer.sessionBuffer': 'Session buffer (2h window)',
   'insight.drawer.details': 'Metric Breakdown',

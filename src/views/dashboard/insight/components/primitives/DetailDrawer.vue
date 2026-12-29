@@ -183,6 +183,7 @@
   import { computed, ref, watch } from 'vue'
   import { useI18n } from 'vue-i18n'
   import { useRouter } from 'vue-router'
+  import { useDateTimeFormat } from '@/hooks/use-date-time-format'
   import type { DetailMetricRow, TrendPoint, WatermarkLevel } from '../../types'
   import { MODULE_SPECS } from '../../spec/modules'
   import {
@@ -219,6 +220,7 @@
 
   const { locale, t } = useI18n()
   const router = useRouter()
+  const { formatTime } = useDateTimeFormat()
 
   const chartSvgRef = ref<SVGSVGElement | null>(null)
   const hoveredIndex = ref<number | null>(null)
@@ -251,16 +253,11 @@
   })
 
   function formatTimeHM(ms: number): string {
-    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+    return formatTime(ms, 'TimestampMillisecond', 'HH:mm') || '--:--'
   }
 
   function formatTimeSec(ms: number): string {
-    return new Date(ms).toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    })
+    return formatTime(ms, 'TimestampMillisecond', 'HH:mm:ss') || '--:--:--'
   }
 
   const trendWindowLabel = computed(() => {

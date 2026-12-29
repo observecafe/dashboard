@@ -245,8 +245,8 @@ const DASHBOARD: AppRouteRecordRaw = {
     },
     {
       path: 'insight',
-      component: () => import('@/views/dashboard/insight/index.vue'),
       name: 'insight',
+      component: () => import('@/views/dashboard/insight/index.vue'),
       meta: {
         locale: 'menu.dashboard.insight',
         requiresAuth: false,

@@ -97,7 +97,6 @@ export default {
   'insight.status.warningCount': '警告 {count}',
   'insight.status.locate': '移動: {label}',
   'insight.status.lastRefresh': '更新',
-  'insight.status.unsupported': 'この GreptimeDB バージョンでは未提供のメトリクスです',
   'insight.drawer.trendTitle': 'リアルタイム推移',
   'insight.drawer.sessionBuffer': 'セッションバッファ（2 時間ウィンドウ）',
   'insight.drawer.details': 'メトリクス内訳',

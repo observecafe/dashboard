@@ -234,8 +234,10 @@ export function buildInsightSnapshot(params: {
   activeSource: ActiveSourceKind
   sampleCount: number
   isSamplingRates: boolean
+  formatTimestamp?: (ms: number) => string
 }): InsightSnapshot {
-  const { telemetry: t, info, limits, activeSource, sampleCount, isSamplingRates } = params
+  const { telemetry: t, info, limits, activeSource, sampleCount, isSamplingRates, formatTimestamp } = params
+  const fmtTimestamp = formatTimestamp ?? formatTimestampLocal
   const alerts: AlertItem[] = []
   const details: Record<string, DetailMetricRow[]> = {}
 
@@ -331,7 +333,7 @@ export function buildInsightSnapshot(params: {
       value: versionTag || '—',
       href: buildGreptimeReleaseUrl(info.version) ?? undefined,
     },
-    ...(startTimeMs !== null ? [{ label: 'Start Time', value: formatTimestampLocal(startTimeMs) }] : []),
+    ...(startTimeMs !== null ? [{ label: 'Start Time', value: fmtTimestamp(startTimeMs) }] : []),
     { label: 'Uptime', value: info.uptime || '—' },
     { label: 'CPU', value: cpuDetailVal, level: getLevelHigherWorse(cpuPct) },
     {

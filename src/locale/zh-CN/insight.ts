@@ -97,7 +97,6 @@ export default {
   'insight.status.warningCount': '{count} 警告',
   'insight.status.locate': '定位: {label}',
   'insight.status.lastRefresh': '刷新',
-  'insight.status.unsupported': '当前 GreptimeDB 版本暂未暴露该指标',
   'insight.drawer.trendTitle': '实时趋势',
   'insight.drawer.sessionBuffer': '当前会话缓冲（2 小时窗口）',
   'insight.drawer.details': '详细指标拆解',

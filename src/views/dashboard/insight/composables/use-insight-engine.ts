@@ -1,5 +1,6 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAppStore } from '@/store'
+import { useDateTimeFormat } from '@/hooks/use-date-time-format'
 import type { ActiveSourceKind, InsightLimits, InsightSnapshot, TrendPoint } from '../types'
 import { fetchInfoSchemaData, resetInfoSchemaCache, type InfoSchemaData } from '../providers/info-schema-provider'
 import {
@@ -31,6 +32,7 @@ function getProviderForHost(hostKey: string, refreshIntervalMs: number): DirectM
 
 export default function useInsightEngine() {
   const appStore = useAppStore()
+  const { formatDateTime, timezone } = useDateTimeFormat()
   const { settings, updateLimits } = useInsightSettings()
 
   const getHostKey = () => appStore.host || window.location.origin
@@ -72,6 +74,7 @@ export default function useInsightEngine() {
       activeSource: resolvedSource.value,
       sampleCount: directProvider.sampleCount,
       isSamplingRates: resolvedSource.value === 'metrics' && !directProvider.hasDelta,
+      formatTimestamp: (ms) => formatDateTime(ms, 'TimestampMillisecond') || '--',
     })
     if (enrichTrends && resolvedSource.value === 'metrics') {
       directProvider.enrichTrendsFromSnapshot(built)
@@ -86,10 +89,7 @@ export default function useInsightEngine() {
     }
   }
 
-  // eslint-disable-next-line prefer-const
-  let tick: () => Promise<void>
-
-  function scheduleNext() {
+  function scheduleNext(onTick: () => void) {
     clearTimer()
     if (isDisposed || document.hidden) return
     // Do not continuously poll when connected to a distributed cluster (handled by standalone Cluster Insight app)
@@ -101,7 +101,7 @@ export default function useInsightEngine() {
       resolvedSource.value === 'metrics' && directProvider.sampleCount > 0 && !directProvider.hasDelta
     if (needsSecondFrame) {
       pollTimer = setTimeout(() => {
-        tick()
+        onTick()
       }, 2000)
       return
     }
@@ -109,11 +109,11 @@ export default function useInsightEngine() {
     if (settings.refreshIntervalMs <= 0) return
 
     pollTimer = setTimeout(() => {
-      tick()
+      onTick()
     }, settings.refreshIntervalMs)
   }
 
-  tick = async (): Promise<void> => {
+  async function tick(): Promise<void> {
     if (isDisposed || inFlight) return
     inFlight = true
     refreshing.value = true
@@ -164,7 +164,7 @@ export default function useInsightEngine() {
         pendingRefresh = false
         tick()
       } else {
-        scheduleNext()
+        scheduleNext(tick)
       }
     }
   }
@@ -191,11 +191,11 @@ export default function useInsightEngine() {
     }
   }
 
-  // Recompute watermarks instantly when manual limits change
+  // Recompute watermarks instantly when manual limits or dashboard timezone change
   watch(
-    () => ({ ...settings.limits }),
+    () => ({ ...settings.limits, tz: timezone.value }),
     () => {
-      rebuildFromCache(true)
+      rebuildFromCache(false)
     }
   )
 
@@ -204,7 +204,7 @@ export default function useInsightEngine() {
     () => settings.refreshIntervalMs,
     (ms) => {
       directProvider.setRefreshInterval(ms)
-      scheduleNext()
+      scheduleNext(tick)
     }
   )
 

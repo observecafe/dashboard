@@ -4,15 +4,6 @@ export type DeployMode = 'standalone' | 'cluster'
 
 export type ActiveSourceKind = 'metrics' | 'sql_only'
 
-export interface MetricValue {
-  /** Raw numeric value, null when unavailable / unsupported in current GreptimeDB version */
-  value: number | null
-  /** True when the underlying metric does not exist in this GreptimeDB version or config */
-  unsupported?: boolean
-  /** True while waiting for second sample to compute rate delta */
-  sampling?: boolean
-}
-
 export interface StageSegment {
   stage: string
   label: string
