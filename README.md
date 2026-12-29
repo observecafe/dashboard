@@ -39,6 +39,7 @@ With the desktop version of the Dashboard app, you can run it independently, con
 - **Data Ingestion** — Ingest data via InfluxDB Line Protocol 
 - **Flow** — Manage flow tasks
 - **Visualization** — Perses-powered dashboards and panels for custom visualization
+- **Insight** — Real-time architecture telemetry and L0–L5 health diagnostics for Standalone GreptimeDB ([English](docs/insight/README.md) | [简体中文](docs/insight/README.zh-CN.md))
 
 ## Screenshot
 

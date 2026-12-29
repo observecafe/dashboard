@@ -1,4 +1,5 @@
 import ExploreIcon from '@/assets/svg/explore.svg'
+import InsightIcon from '@/assets/svg/insight.svg'
 import { AppRouteRecordRaw } from '../types'
 
 export const DEFAULT_LAYOUT = () => import('@/layout/default-layout.vue')
@@ -7,7 +8,7 @@ const DASHBOARD: AppRouteRecordRaw = {
   path: '/dashboard',
   name: 'dashboard',
 
-  redirect: '/dashboard/query',
+  redirect: { name: 'query' },
   component: DEFAULT_LAYOUT,
   meta: {
     locale: 'menu.dashboard',
@@ -44,7 +45,7 @@ const DASHBOARD: AppRouteRecordRaw = {
     {
       path: 'tables',
       name: 'tables',
-      redirect: '/dashboard/query',
+      redirect: { name: 'query' },
       component: () => import('@/views/dashboard/query/index.vue'),
       meta: {
         locale: 'menu.dashboard.tables',
@@ -56,7 +57,7 @@ const DASHBOARD: AppRouteRecordRaw = {
     },
     {
       path: 'log-query',
-      redirect: '/dashboard/logs-query',
+      redirect: { name: 'log-query' },
       component: () => import('@/views/dashboard/logs/query/index.vue'),
       meta: {
         ignoreCache: true,
@@ -81,7 +82,7 @@ const DASHBOARD: AppRouteRecordRaw = {
     },
     {
       path: 'log-pipeline',
-      redirect: '/dashboard/logs-pipelines',
+      redirect: { name: 'log-pipeline' },
       component: () => import('@/views/dashboard/logs/pipelines/index.vue'),
       meta: {
         locale: 'menu.dashboard.logPipeline',
@@ -117,7 +118,7 @@ const DASHBOARD: AppRouteRecordRaw = {
       path: 'ingest',
       name: 'ingest',
       component: () => import('@/views/dashboard/ingest/index.vue'),
-      redirect: '/dashboard/ingest/influxdb-line-protocol/input',
+      redirect: { name: 'influxdb-input' },
       meta: {
         locale: 'menu.dashboard.ingest',
         requiresAuth: false,
@@ -128,7 +129,7 @@ const DASHBOARD: AppRouteRecordRaw = {
         {
           path: 'influxdb-line-protocol',
           name: 'influxdb',
-          redirect: '/dashboard/ingest/influxdb-line-protocol/input',
+          redirect: { name: 'influxdb-input' },
           component: () => import('@/views/dashboard/ingest/influxdb/index.vue'),
           meta: {
             locale: 'menu.dashboard.influxdb',
@@ -164,7 +165,7 @@ const DASHBOARD: AppRouteRecordRaw = {
         {
           path: 'log-ingestion',
           name: 'log-ingestion',
-          redirect: '/dashboard/ingest/log-ingestion/input',
+          redirect: { name: 'log-ingestion-input' },
           component: () => import('@/views/dashboard/ingest/log-ingestion/index.vue'),
           meta: {
             locale: 'menu.dashboard.log-ingestion',
@@ -212,11 +213,7 @@ const DASHBOARD: AppRouteRecordRaw = {
     },
     {
       path: 'drilldown',
-      redirect: (to) => ({
-        path: '/dashboard/explore',
-        query: to.query,
-        hash: to.hash,
-      }),
+      redirect: { name: 'explore' },
       component: () => import('@/views/dashboard/drilldown/index.vue'),
       meta: {
         hideInMenu: true,
@@ -244,6 +241,18 @@ const DASHBOARD: AppRouteRecordRaw = {
         requiresAuth: false,
         icon: 'visualize',
         roles: ['admin', 'cloud'],
+      },
+    },
+    {
+      path: 'insight',
+      name: 'insight',
+      component: () => import('@/views/dashboard/insight/index.vue'),
+      meta: {
+        locale: 'menu.dashboard.insight',
+        requiresAuth: false,
+        icon: InsightIcon,
+        roles: ['admin'],
+        ignoreCache: true,
       },
     },
   ],
